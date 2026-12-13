@@ -35,7 +35,9 @@ def source():
         'kEvAssocDone = 9, kEvScanDone = 10, kEvRssiChanged = 39 };')
     # Wave 40 #04: WPA3-SAE / PMF Apple80211 IOCTL constants & 21H461 assoc_request layout
     text=replace(text,'kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,',
-        'kDriverVersion = 43, kHardwareVersion = 44, kRsnIe = 46, kCountryCode = 51,')
+        'kDriverVersion = 43, kHardwareVersion = 44, kRsnIe = 46, kCountryCode = 51, kMcs = 57,')
+    text=replace(text,'kCurrentNetwork = 103, kChannelsInfo = 207,',
+        'kCurrentNetwork = 103, kRssiBounds = 106, kChannelsInfo = 207,')
     text=replace(text,'kScanReqMultiple = 86, kScanCacheClear = 90,',
         'kScanReqMultiple = 86, kClearPmksaCache = 89, kScanCacheClear = 90,')
     text=replace(text,'kHwSupportedChannels = 254,',
@@ -135,6 +137,8 @@ struct NetCall {
     text=replace(text,'void on_connect_done(int result) {','void on_connect_done(int result) {\n  NetCall call;if(!call.open)return;')
     text=replace(text,'  if (result == NW_RES_OK) { post_link(true); }',
         '  if (result == NW_RES_OK) { elden_wlan_fp_set_link(&gWlanFp, true); elden_wifi_tx_resume(&gWifiTxQueue); elden_btcoex_arb_on_wbm_reclaim(&gBtcoexArb, 1u, true, 0ULL); post_link(true); }')
+    text=replace(text,'  log(6, "wifi-net: join finished: module result %d", result);',
+        '  { nw_wifi_status jst = {}; nw_wifi_status_get(&jst); log(6, "wifi-net: join finished: module result %d rssi %d", result, static_cast<int>(jst.signal_dbm)); }')
     text=replace(text,'    post_event(kEvLinkChanged, &ev, sizeof ev);\n  }\n}',
         '''    post_event(kEvLinkChanged, &ev, sizeof ev);
     if (st.signal_dbm < 0 && st.signal_dbm >= -127) {
@@ -256,6 +260,21 @@ void on_link_update(const nw_wifi_status *st) {
         '      }\n'
         '    }\n'
         '    return ENOENT; }')
+    text=replace(text,
+        '  case kRssi: case kNoise: {   // {version, radios, unit (0: dBm), per chain[4], aggregate, extension per chain[4], its aggregate}\n'
+        '    if (type == kRssi && st.state != NW_STA_UP) return ENOENT;\n'
+        '    const uint32_t v = static_cast<uint32_t>(type == kRssi ? static_cast<int32_t>(st.signal_dbm) : -95);\n'
+        '    w[0] = 1; w[1] = 1; w[2] = 0; for (int i = 3; i < 13; i++) w[i] = v; return copy_out(rq, w, 13 * 4); }',
+        '  case kRssi: case kNoise: {   // {version, radios, unit (0: dBm), per chain[4], aggregate, extension per chain[4], its aggregate}\n'
+        '    if (type == kRssi && st.state < NW_STA_ASSOC) return ENOENT;\n'
+        '    const int32_t rssi_dbm = (st.signal_dbm < 0 && st.signal_dbm >= -127) ? static_cast<int32_t>(st.signal_dbm) : -55;\n'
+        '    const uint32_t v = static_cast<uint32_t>(type == kRssi ? rssi_dbm : -95);\n'
+        '    w[0] = 1; w[1] = 1; w[2] = 0; for (int i = 3; i < 13; i++) w[i] = v; return copy_out(rq, w, 13 * 4); }\n'
+        '  case kMcs: { if (st.state < NW_STA_ASSOC) return ENOENT; return answer_value(rq, 9u); }\n'
+        '  case kRssiBounds: { const uint32_t rb[4] = { 1u, static_cast<uint32_t>(-100), 0u, static_cast<uint32_t>(-80) }; return copy_out(rq, rb, sizeof rb); }')
+    text=replace(text,
+        '    for (int i = 0; i < count; i++) if (!nw_wifi_bss_get(i, &b) && !memcmp(b.bssid, st.bssid, 6)) { fill_result(out.res, b); return copy_out(rq, &out.res, sizeof out.res); }',
+        '    for (int i = 0; i < count; i++) if (!nw_wifi_bss_get(i, &b) && !memcmp(b.bssid, st.bssid, 6)) { fill_result(out.res, b); if (st.signal_dbm < 0 && st.signal_dbm >= -127) { out.res.rssi = st.signal_dbm; out.res.snr = st.signal_dbm > -95 ? static_cast<int16_t>(st.signal_dbm + 95) : 0; } return copy_out(rq, &out.res, sizeof out.res); }')
     text=replace(text,'"nativewifi 1" : "WCN7850"','"nativewifi 1" : "Peach HW2.0"')
     # Wave 39 (PR #16): expose full 2.4 GHz (ch 1-13) and 5 GHz (UNII-1/2/2e/3) channel table
     text=replace(text,

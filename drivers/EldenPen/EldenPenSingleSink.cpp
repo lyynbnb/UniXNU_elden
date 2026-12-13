@@ -18,6 +18,8 @@ static void *activeSinkContext;
 static EldenPenNativeRoute route;
 static EldenPenLimits limits = {19040, 30400, 4095, 60};
 static unsigned enabled, stopped;
+static unsigned eraserMode = 1u; /* 0=off, 1=hold-to-erase (default), 2=toggle-on-click */
+static uint8_t eraserPrevBtn, eraserToggleOn;
 static uint32_t firstPacketLogged;
 
 static uint64_t nowUs() {
@@ -38,6 +40,7 @@ static int sendPen(void *, const EldenPenFrame *f) {
     uint64_t packed = 0ULL;
     int rc = elden_pen_pack_single_digitizer(f, limits.max_pressure, &packed);
     if (rc) return rc;
+    packed = elden_pen_apply_eraser_mode(packed, eraserMode, &eraserPrevBtn, &eraserToggleOn);
     return fn(ctx, packed);
 }
 
@@ -57,6 +60,11 @@ extern "C" int elden_pen_native_start(uintptr_t frame_owner) {
         PE_parse_boot_argn("elden-pen-pressure", &maximum, sizeof(maximum));
         if (maximum != 4095 && maximum != 8191) return int(kIOReturnBadArgument);
         limits.max_pressure = (uint16_t)maximum;
+        unsigned emode = 1u;
+        PE_parse_boot_argn("elden-pen-eraser", &emode, sizeof(emode));
+        eraserMode = (emode <= 2u) ? emode : 1u;
+        eraserPrevBtn = 0u;
+        eraserToggleOn = 0u;
         enabled = 1;
     }
     int rc = elden_pen_route_begin(&route, &limits, sendPen, nullptr, "EldenNvt36536",
@@ -64,8 +72,8 @@ extern "C" int elden_pen_native_start(uintptr_t frame_owner) {
     if (rc) return rc;
     stopped = 0;
     const unsigned sinkBound = __atomic_load_n(&activeSink, __ATOMIC_ACQUIRE) ? 1u : 0u;
-    IOLog("ELDEN_PEN single-digitizer route armed generation=%llu provider=EldenNvt36536 sink=%u pressure-max=%u; no separate HID device; no SPI writes\n",
-          (unsigned long long)route.gen, sinkBound, (unsigned)limits.max_pressure);
+    IOLog("ELDEN_PEN single-digitizer route armed generation=%llu provider=EldenNvt36536 sink=%u pressure-max=%u eraser-mode=%u; no separate HID device; no SPI writes\n",
+          (unsigned long long)route.gen, sinkBound, (unsigned)limits.max_pressure, eraserMode);
     return 0;
 }
 
@@ -102,6 +110,8 @@ extern "C" int elden_pen_native_resume(void) {
 extern "C" int elden_pen_native_stop(void) {
     if (!enabled) return 0;
     stopped = 1;
+    eraserPrevBtn = 0u;
+    eraserToggleOn = 0u;
     if (!route.armed) return 0;
     int rc = elden_pen_route_stop(&route, nowUs());
     for (unsigned n = 0; n < 30 && !released(); ++n) {

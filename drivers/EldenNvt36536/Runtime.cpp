@@ -48,7 +48,7 @@ static EldenTouchRunControl run_control={};
 static int input_release_error;
 static uint32_t dt2w_wake_seq;
 constexpr uint64_t kDt2wOwner=0x454c444e574b31ULL,kDt2wEpoch=1ULL;
-constexpr unsigned kDt2wEnterDelayMs=800u,kDt2wSettleMs=50u,kDt2wPocketStormLimit=16u;
+constexpr unsigned kDt2wEnterDelayMs=150u,kDt2wSettleMs=50u,kDt2wPocketStormLimit=16u;
 constexpr unsigned kDt2wActiveTapPressMaxMs=300u,kDt2wActiveDoubleTapWindowMs=600u;
 constexpr unsigned kDt2wActiveTapSlopRaw=2500u;
 static void log(const char *format,...){
@@ -572,7 +572,7 @@ static void run(unsigned mode){
         c->fast_mode?1u:8u,(unsigned)c->fast_mode,touch_backoff?1u:0u,dt2w_mode,dt2w_fix,fb_rot);
     c->streaming=true;
     uint32_t idle_polls=0,last_irq=c->region[EldenTouchIrq].read(4)&1u;
-    uint32_t screen_off_ms=0;bool screen_backed_off=false;
+    uint32_t screen_off_ms=0;uint64_t dt2w_off_start_ms=0ULL;bool screen_backed_off=false;
     bool panel_sleep_paused=false;
     unsigned panel_wake_grace=0;
     auto panel_is_asleep=[]()->bool{
@@ -667,13 +667,15 @@ static void run(unsigned mode){
             ((__atomic_load_n(&elden_screen_off_state,__ATOMIC_ACQUIRE)&1u)!=0u);
         if(scr_off){
             if(dt2w_mode!=0u&&!c->dt2w_latched_off){
-                if(screen_off_ms<kDt2wEnterDelayMs){
-                    screen_off_ms+=c->fast_mode?1u:8u;
-                    IOSleep(c->fast_mode?1u:8u);
+                const uint64_t now_ms=dt2w_now_ms();
+                if(dt2w_off_start_ms==0ULL)dt2w_off_start_ms=now_ms;
+                if(now_ms>=dt2w_off_start_ms&&(now_ms-dt2w_off_start_ms)<kDt2wEnterDelayMs){
+                    IOSleep(10);
                 }else{
                     uint32_t off_gen=__atomic_load_n(&elden_screen_off_state,__ATOMIC_ACQUIRE);
                     if((off_gen&1u)!=0u){
                         int drc=dt2w_sleep_cycle(c,&image,dt2w_mode,dt2w_fix,fb_rot,false,off_gen);
+                        dt2w_off_start_ms=0ULL;
                         screen_off_ms=0;
                         if(drc){finish(c,drc);return;}
                     }
@@ -698,7 +700,7 @@ static void run(unsigned mode){
             continue;
         }
         if(screen_backed_off){screen_backed_off=false;log("\nELDEN_TOUCH screen-on resume=%ums frames=%u\n",c->fast_mode?1u:8u,c->frames);}
-        screen_off_ms=0;
+        screen_off_ms=0;dt2w_off_start_ms=0ULL;
         if(c->fast_mode){
             const bool pen_active=(packet[66]!=0u);
             uint32_t irq=c->region[EldenTouchIrq].read(4)&1u;
