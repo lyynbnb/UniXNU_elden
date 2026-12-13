@@ -154,7 +154,7 @@ static int region_valid(struct shared *s,unsigned group,const EldenSmmuSharedMem
     for(unsigned i=0;i<m->range_count;i++){const EldenWifiSmmu4KRange *r=&m->ranges[i];
         if(!r->physical||!r->bytes||(r->iova|r->physical|r->bytes)&4095||r->bytes>UINT64_C(0x1000000000)||r->physical>UINT64_C(0x1000000000)-r->bytes||
            r->physical<m->data_physical||r->bytes>m->data_bytes||r->physical-m->data_physical>m->data_bytes-r->bytes||
-           r->iova<p->iova||r->bytes>p->bytes||r->iova-p->iova>p->bytes-r->bytes||r->permissions!=3||r->writeback||r->shareability!=3)return 0;
+           r->iova<p->iova||r->bytes>p->bytes||r->iova-p->iova>p->bytes-r->bytes||r->permissions!=3||(group==EldenSmmuSharedWifi?r->writeback>1:r->writeback!=0)||r->shareability!=3)return 0;
         for(unsigned j=0;j<i;j++){const EldenWifiSmmu4KRange *q=&m->ranges[j];if(r->physical<q->physical+q->bytes&&q->physical<r->physical+r->bytes)return 0;}
     }
     uint64_t tables=m->config.table_physical,table_bytes=(uint64_t)m->capacity_pages*4096;

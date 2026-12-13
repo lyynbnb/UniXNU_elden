@@ -28,7 +28,7 @@ static bool elden_storage_solid_state(IORegistryEntry *device){
     if(oldProto)oldProto->release();
     if(!proto)return false;
     OSString *location=OSString::withCString("Internal");
-    OSString *interconnect=OSString::withCString("Virtual");
+    OSString *interconnect=OSString::withCString("Apple Fabric");
     bool protoWritten=location&&interconnect&&proto->setObject("Physical Interconnect Location",location)&&
         proto->setObject("Physical Interconnect",interconnect)&&device->setProperty("Protocol Characteristics",proto);
     if(interconnect)interconnect->release();if(location)location->release();proto->release();
@@ -37,6 +37,6 @@ static bool elden_storage_solid_state(IORegistryEntry *device){
     OSDictionary *resProto=OSDynamicCast(OSDictionary,checkProto);
     OSString *locVal=resProto?OSDynamicCast(OSString,resProto->getObject("Physical Interconnect Location")):nullptr;
     OSString *icVal=resProto?OSDynamicCast(OSString,resProto->getObject("Physical Interconnect")):nullptr;
-    bool protoSame=locVal&&locVal->isEqualTo("Internal")&&icVal&&icVal->isEqualTo("Virtual");
+    bool protoSame=locVal&&locVal->isEqualTo("Internal")&&icVal&&icVal->isEqualTo("Apple Fabric");
     if(checkProto)checkProto->release();return protoSame;
 }

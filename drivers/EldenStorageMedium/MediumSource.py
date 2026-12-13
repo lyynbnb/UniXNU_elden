@@ -18,6 +18,10 @@ def source(unit):
   online = true;'''
         new=old.replace('  online = true;','  bool solid=elden_storage_solid_state(this);\n  IOLog("ELDEN_STORAGE medium=ufs solid=%u bytes=%llu\\n",solid?1u:0u,bytes);\n  online = true;')
     else:
+        stage_old='  static constexpr uint32_t kStagePages = 32;'
+        stage_new='  static constexpr uint32_t kStagePages = 64;'
+        if text.count(stage_old)!=1:raise ValueError('RamBlock kStagePages marker differs')
+        text=text.replace(stage_old,stage_new,1)
         old='''  native_ram_block_resident_bytes=isBig?big.resident:sparse.pages?sparse.resident:logical;
   online = true;'''
         new=old.replace('  online = true;','  bool solid=elden_storage_solid_state(this);\n  IOLog("ELDEN_STORAGE medium=ram solid=%u bytes=%llu\\n",solid?1u:0u,logical);\n  online = true;')

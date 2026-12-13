@@ -200,6 +200,9 @@ extern "C" int elden_bt_host_publish(const EldenWcnStartupIo *uart,const uint8_t
     uint32_t bt_le_fix=0u;
     (void)PE_parse_boot_argn("elden-bt-le-fix",&bt_le_fix,sizeof(bt_le_fix));
     h->bridge.le_mask_fix=bt_le_fix?1u:0u;
+    uint32_t bt_le_coex=bt_le_fix?1u:0u;
+    (void)PE_parse_boot_argn("elden-bt-le-coex",&bt_le_coex,sizeof(bt_le_coex));
+    h->bridge.le_scan_coex=bt_le_coex?1u:0u;
     uint32_t bt_clk_gate=kEldenBtClkGateDefault;
     (void)PE_parse_boot_argn("elden-bt-clk-gate",&bt_clk_gate,sizeof(bt_clk_gate));
     h->clk_gate_enabled=(bt_clk_gate==1u)?1u:0u;
@@ -254,6 +257,8 @@ extern "C" void elden_bt_host_run(void){
             }else{
                 h->idle_since_ms=0ULL;
                 if(h->clk_gated)bt_clk_gate_exit(h);
+                /* Asteroids bcf62fa8b0 backoff: never tight-spin on refused UART clock-gate entry during screen-off IBS sleep. */
+                if(screen_off && ibs_sleeping && !uart_idle && sleep_ms<20u)sleep_ms=20u;
             }
         }
         if(sleep_ms){IOLockLock(h->lock);if(!h->kick)IOLockSleepDeadline(h->lock,&h->kick,deadline(sleep_ms),THREAD_UNINT);bool kicked=(h->kick!=0u);h->kick=0;IOLockUnlock(h->lock);if(kicked&&h->clk_gated)bt_clk_gate_exit(h);}
