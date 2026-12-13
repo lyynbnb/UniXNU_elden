@@ -158,6 +158,27 @@ int elden_pcie_endpoint_identify(EldenPcieEndpoint *e){
     e->mapped=true;if((rc=config_check(e,false))||(rc=assigned_check(e)))return fail(e,rc);
     e->stage=EldenEndpointDecode;
     if((rc=wr(e,EldenPcieConfig,4,e->command|2u))||(rc=config_check(e,true)))return fail(e,rc);
+    /* Ath12kWifi PR #18 / UniXNU-sheng d789c90e0d: raise endpoint PCIe MRRS to 512 B (DevCtl[14:12]=2). */
+    {
+        uint32_t cap=0,seen=0,pcie_cap=0;
+        if(rd(e,EldenPcieConfig,0x34,&cap,false)==0){
+            cap&=0xffu;
+            for(unsigned n=0;cap&&n<48;n++){
+                if(cap<0x40u||(cap&3u)||cap>0xfcu||(seen&(1u<<(cap/4u))))break;
+                seen|=1u<<(cap/4u);uint32_t hdr=0;
+                if(rd(e,EldenPcieConfig,cap,&hdr,false)!=0)break;
+                if((hdr&0xffu)==0x10u){pcie_cap=cap;break;}
+                cap=(hdr>>8)&0xffu;
+            }
+            if(pcie_cap&&pcie_cap<=0xf0u){
+                uint32_t devctl=0;
+                if(rd(e,EldenPcieConfig,pcie_cap+0x08u,&devctl,false)==0){
+                    uint32_t next=(devctl&~(7u<<12))|(2u<<12);
+                    if(next!=devctl)(void)wr(e,EldenPcieConfig,pcie_cap+0x08u,next);
+                }
+            }
+        }
+    }
     e->decode_enabled=true;e->stage=EldenEndpointChip;
     if((rc=bar_read(e,REMAP,&e->remap_saved)))return fail(e,rc);
     uint32_t selected=(e->remap_saved&~0x3fu)|0x40000000u|((VERSION>>19)&63u);

@@ -211,13 +211,18 @@ static bool gRemoteGic = false; // sheng-smp-gic=1: the boot CPU prepares a new 
 // then enabled. The handler runs in the primary interrupt context, before the EOI, and must clear a level source.
 // An SPI without a handler is counted and disabled instead of being acknowledged forever.
 #define ARMCPU_SPI_SLOTS 16
-struct ArmCpuSpi {uint32_t id; void (*handler) (void *); void *context; volatile uint64_t count;};
+struct ArmCpuSpi {uint32_t id; void (*handler) (void *); void *context; volatile uint64_t count; uint64_t targetAffinity;};
 static ArmCpuSpi gSpi[ARMCPU_SPI_SLOTS];
 static volatile uint32_t gSpiUsed = 0;
 static uint64_t gBootAffinity = 0;
+static volatile uint64_t gOnlineAffinity[ARMCPU_SMP_SLOTS];
+static volatile uint32_t gSpiTargetMask = 0;
+static volatile uint32_t gSpiRetargeted = 0;
 extern "C" {
 volatile uint64_t armcpu_spi_unhandled = 0;
 volatile uint32_t armcpu_spi_unhandled_id = 0;
+volatile uint32_t armcpu_spi_target_mask = 0;
+volatile uint32_t armcpu_spi_retargeted = 0;
 }
 
 IOService *ArmCpu::probe (IOService *provider, SInt32 *score)
@@ -381,6 +386,8 @@ void ArmCpu::enableGic (void)
   __asm__ volatile ("msr icc_bpr1_el1, %0" :: "r" (value) : "memory");
   if (!secondary) { gBootAffinity = affinity & 0xff00ffffffULL; }
   if (!secondary || !gRemoteGic) {
+    // ArmCpu PR #8: elevate architectural virtual timer PPI 27 priority (0x40) above IPIs (0x80) and peripheral SPIs (0xa0).
+    *reinterpret_cast<volatile uint8_t *> (redist + 0x10000 + 0x400 + 27) = 0x40;
     write32 (redist + 0x10000, 0x100, kSgiPpiEnable);
     write32 (dist, 0, read32 (dist, 0) | 0x12U);
   }
@@ -1267,6 +1274,9 @@ void ArmCpu::initCPU (bool boot)
     ml_install_interrupt_handler (this, static_cast<int> (logicalId), this, reinterpret_cast<IOInterruptHandler> (&ArmCpu::dispatch), nullptr);
     enableCPUTimeBase (true);
     setCPUState (kIOCPUStateRunning);
+    if (logicalId < ARMCPU_SMP_SLOTS) {
+      __atomic_store_n (&gOnlineAffinity[logicalId], affinity & 0xff00ffffffULL, __ATOMIC_RELEASE);
+    }
     armcpu_smp_step[logicalId] = 7;
     __atomic_add_fetch (&armcpu_smp_running, 1, __ATOMIC_RELAXED);
     // XNU clears SIGPdisabled for a core the first time that core takes an IPI, and cpu_signal() silently skips a core until then; Apple's
@@ -1359,7 +1369,7 @@ void ArmCpu::signalCPU (IOCPU *target)
   uint64_t aff = peer->signalTarget ();
   uint64_t sgi = ((aff & 0xff00000000ULL) << 16) | ((aff & 0xff0000) << 16) |
                  ((aff & 0xff00) << 8) | (1ULL << (aff & 0xff));
-  armcpu_ipi_sent = armcpu_ipi_sent + 1;
+  __atomic_fetch_add (&armcpu_ipi_sent, 1, __ATOMIC_RELAXED);
   if (gSpiIpi) { spiIpiSend (gDist, peer->logicalId & 7); return; }
   __asm__ volatile ("dsb ishst\n\t msr icc_sgi1r_el1, %0\n\t isb" :: "r" (sgi) : "memory");
 }
@@ -1543,7 +1553,7 @@ extern "C" IOReturn armcpu_spi_attach (uint32_t intid, bool edge, void (*handler
   const unsigned cfg = 0xc00 + (intid / 16) * 4, shift = (intid % 16) * 2 + 1;
   write32 (gDist, cfg, (read32 (gDist, cfg) & ~(1U << shift)) | ((edge ? 1U : 0U) << shift));
   *reinterpret_cast<volatile uint64_t *> (gDist + 0x6000 + 8 * intid) = gBootAffinity;
-  gSpi[used] = {intid, handler, context, 0};
+  gSpi[used] = {intid, handler, context, 0, gBootAffinity};
   __atomic_store_n (&gSpiUsed, used + 1, __ATOMIC_RELEASE);
   __asm__ volatile ("dsb sy" ::: "memory");
   write32 (gDist, 0x100 + word, bit); // ISENABLER
@@ -1579,4 +1589,61 @@ extern "C" IOReturn armcpu_spi_mask (uint32_t intid, bool masked)
   write32 (gDist, (masked ? 0x180 : 0x100) + (intid / 32) * 4, 1U << (intid % 32));
   __asm__ volatile ("dsb sy" ::: "memory");
   return kIOReturnSuccess;
+}
+
+// ArmCpu PR #9 (SM8750-adapted): retarget peripheral GICv3 SPIs round-robin across online non-boot
+// Performance cores (CPU1..CPU5), keeping CPU0 and SM8750 Prime cores (CPU6/CPU7) clear for UI/RT.
+// Boot-arg armcpu-spi-cpu=0 disables retargeting (legacy CPU0); 1..5 pins to a specific core.
+extern "C" uint32_t armcpu_spi_retarget_pcores (void)
+{
+  if (gDist == 0 || armcpu_gic_ready == 0) { return 0; }
+  uint32_t cfg = 0xffffffffU;
+  if (PE_parse_boot_argn ("armcpu-spi-cpu", &cfg, sizeof (cfg)) && cfg == 0U) { return 0; }
+  uint64_t targets[ARMCPU_SMP_SLOTS];
+  uint32_t targetCount = 0;
+  uint32_t mask = 0;
+  if (cfg >= 1U && cfg < 6U && cfg < ARMCPU_SMP_SLOTS) {
+    uint64_t aff = __atomic_load_n (&gOnlineAffinity[cfg], __ATOMIC_ACQUIRE);
+    if (aff != 0ULL) { targets[targetCount++] = aff; mask |= (1U << cfg); }
+  } else {
+    for (uint32_t c = 1U; c < 6U && c < ARMCPU_SMP_SLOTS; ++c) {
+      uint64_t aff = __atomic_load_n (&gOnlineAffinity[c], __ATOMIC_ACQUIRE);
+      if (aff != 0ULL) { targets[targetCount++] = aff; mask |= (1U << c); }
+    }
+  }
+  if (targetCount == 0U) { return 0; }
+  const uint32_t used = __atomic_load_n (&gSpiUsed, __ATOMIC_ACQUIRE);
+  uint32_t moved = 0;
+  for (uint32_t slot = 0; slot < used; ++slot) {
+    const uint32_t intid = gSpi[slot].id;
+    if (intid < 32U || intid >= 1020U) { continue; }
+    const uint64_t dest = targets[slot % targetCount];
+    *reinterpret_cast<volatile uint64_t *> (gDist + 0x6000 + 8ULL * intid) = dest;
+    gSpi[slot].targetAffinity = dest;
+    ++moved;
+  }
+  __asm__ volatile ("dsb sy" ::: "memory");
+  gSpiTargetMask = mask;
+  gSpiRetargeted = moved;
+  armcpu_spi_target_mask = mask;
+  armcpu_spi_retargeted = moved;
+  return moved;
+}
+
+extern "C" uint32_t armcpu_spi_park_to_boot (void)
+{
+  if (gDist == 0 || armcpu_gic_ready == 0) { return 0; }
+  const uint32_t used = __atomic_load_n (&gSpiUsed, __ATOMIC_ACQUIRE);
+  uint32_t parked = 0;
+  for (uint32_t slot = 0; slot < used; ++slot) {
+    const uint32_t intid = gSpi[slot].id;
+    if (intid < 32U || intid >= 1020U) { continue; }
+    *reinterpret_cast<volatile uint64_t *> (gDist + 0x6000 + 8ULL * intid) = gBootAffinity;
+    gSpi[slot].targetAffinity = gBootAffinity;
+    ++parked;
+  }
+  __asm__ volatile ("dsb sy" ::: "memory");
+  armcpu_spi_target_mask = 1U;
+  armcpu_spi_retargeted = 0U;
+  return parked;
 }

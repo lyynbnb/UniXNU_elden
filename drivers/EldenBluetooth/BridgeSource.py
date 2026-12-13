@@ -40,7 +40,7 @@ def prepare(c_bytes, h_bytes):
     header=header.replace('    uint32_t pending;','    uint16_t pending_opcode;\n    uint32_t pending;')
     if hashlib.sha256(header.encode()).hexdigest()!='762c5dd0335f2c062ba1a191868ddce597280793da0eb1a148a5f76f73f91c24':
         raise ValueError('Derived bridge header differs')
-    header=header.replace('    uint32_t pending;','    uint32_t pending;\n    uint8_t le_mask_fix;',1)
+    header=header.replace('    uint32_t pending;','    uint32_t pending;\n    uint8_t le_mask_fix;\n    uint8_t le_scan_coex;',1)
     c_out=complete(text.encode()).decode('utf-8')
     def replace_ibs(old,new):
         nonlocal c_out
@@ -58,6 +58,40 @@ def prepare(c_bytes, h_bytes):
         '        static const uint8_t cc2035[7] = { 0x04u, PbEvtCommandComplete, 0x04u, 0x01u, 0x35u, 0x20u, 0x00u };\n'
         '        answer(b, cc2035, sizeof cc2035);\n'
         '        return;\n'
+        '    }\n'
+        '    if (b->le_scan_coex && p[0] == PbH4Cmd) {\n'
+        '        /* QcaBluetooth PR #7: cap 2.4 GHz coex LE scan window <= 10 ms (16 slots) and <=10% passive / <=20% active duty. */\n'
+        '        const uint16_t op = (uint16_t)(p[1] | ((uint16_t)p[2] << 8));\n'
+        '        if (op == 0x200Bu && bytes == 11u && p[3] == 7u) {\n'
+        '            const uint8_t scan_type = b->from_client.buf[4];\n'
+        '            uint16_t itv = (uint16_t)(b->from_client.buf[5] | ((uint16_t)b->from_client.buf[6] << 8));\n'
+        '            uint16_t win = (uint16_t)(b->from_client.buf[7] | ((uint16_t)b->from_client.buf[8] << 8));\n'
+        '            if (win > 16u) win = 16u;\n'
+        '            const uint32_t min_itv = (uint32_t)win * (scan_type == 0u ? 10u : 5u);\n'
+        '            if (itv < min_itv) itv = (uint16_t)(min_itv > 0x4000u ? 0x4000u : min_itv);\n'
+        '            b->from_client.buf[5] = (uint8_t)(itv & 0xffu);\n'
+        '            b->from_client.buf[6] = (uint8_t)(itv >> 8);\n'
+        '            b->from_client.buf[7] = (uint8_t)(win & 0xffu);\n'
+        '            b->from_client.buf[8] = (uint8_t)(win >> 8);\n'
+        '        } else if (op == 0x2041u && bytes >= 7u && p[3] >= 3u) {\n'
+        '            const uint8_t phys = b->from_client.buf[6];\n'
+        '            unsigned off = 7u;\n'
+        '            for (unsigned bit = 0u; bit < 3u; ++bit) {\n'
+        '                if (!(phys & (1u << bit))) continue;\n'
+        '                if (off + 5u > bytes) break;\n'
+        '                const uint8_t scan_type = b->from_client.buf[off];\n'
+        '                uint16_t itv = (uint16_t)(b->from_client.buf[off + 1u] | ((uint16_t)b->from_client.buf[off + 2u] << 8));\n'
+        '                uint16_t win = (uint16_t)(b->from_client.buf[off + 3u] | ((uint16_t)b->from_client.buf[off + 4u] << 8));\n'
+        '                if (win > 16u) win = 16u;\n'
+        '                const uint32_t min_itv = (uint32_t)win * (scan_type == 0u ? 10u : 5u);\n'
+        '                if (itv < min_itv) itv = (uint16_t)(min_itv > 0xffffu ? 0xffffu : min_itv);\n'
+        '                b->from_client.buf[off + 1u] = (uint8_t)(itv & 0xffu);\n'
+        '                b->from_client.buf[off + 2u] = (uint8_t)(itv >> 8);\n'
+        '                b->from_client.buf[off + 3u] = (uint8_t)(win & 0xffu);\n'
+        '                b->from_client.buf[off + 4u] = (uint8_t)(win >> 8);\n'
+        '                off += 5u;\n'
+        '            }\n'
+        '        }\n'
         '    }\n'
         '    /* 成帧已经保证了包的长度，这里只有回和不回两种 */')
     replace_ibs(
