@@ -64,6 +64,33 @@ static inline int elden_pen_pack_single_digitizer(const EldenPenFrame *f, uint16
     return 0;
 }
 
+/* AP501U physical side-button -> HID Digitizer Invert+Eraser mapping (zero TouchSource.py edits):
+ *   mode 0 : off (preserve raw barrel switch bit 58)
+ *   mode 1 : hold-to-erase (while side button held in-range, emit invert|eraser bits 60..61)
+ *   mode 2 : toggle-on-click (rising edge of side button toggles eraser mode like Apple Pencil double-tap) */
+static inline uint64_t elden_pen_apply_eraser_mode(uint64_t v, unsigned mode, uint8_t *prev_btn, uint8_t *toggle_on) {
+    if (mode == 0U) return v;
+    if (v == 0ULL) {
+        if (prev_btn) *prev_btn = 0U;
+        return 0ULL;
+    }
+    const unsigned range = (unsigned)((v >> 59) & 1U);
+    const uint8_t btn = (uint8_t)((v >> 58) & 1U);
+    unsigned erase_active = 0U;
+    if (mode == 1U) {
+        erase_active = (range && btn) ? 1U : 0U;
+    } else if (mode == 2U && prev_btn && toggle_on) {
+        if (range && btn && !(*prev_btn)) *toggle_on = (uint8_t)(!(*toggle_on));
+        *prev_btn = btn;
+        erase_active = (range && *toggle_on) ? 1U : 0U;
+    }
+    if (erase_active) {
+        v &= ~(1ULL << 58); /* consume barrel bit so iPadOS sees clean Invert+Eraser */
+        v |= (1ULL << 60) | (1ULL << 61);
+    }
+    return v;
+}
+
 static inline uint8_t elden_pen_unpack_flags(uint64_t v) {
     const unsigned tip = (unsigned)((v >> 57) & 1U);
     const unsigned barrel = (unsigned)((v >> 58) & 1U);

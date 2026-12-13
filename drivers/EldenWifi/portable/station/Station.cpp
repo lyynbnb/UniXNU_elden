@@ -108,11 +108,26 @@ static void publish_snapshot(){
     for(unsigned i=0;i<6;i++){snapshot.mac[i]=link.vdevMac[i];snapshot.bssid[i]=live?sta.bssid[i]:0;}
     snapshot.ssid_len=station_began?sta.ssidLength:0;
     for(unsigned i=0;i<32;i++)snapshot.ssid[i]=i<snapshot.ssid_len?sta.ssid[i]:0;
+    int32_t best_rssi=station_began?sta.choice.rssi:0;
+    if(live){
+        for(uint32_t i=0;i<link.scan.count;++i){
+            const auto &e=link.scan.entries[i];
+            if(stadetail::sameMac(e.bssid,sta.bssid)&&e.rssi<0&&e.rssi>=-127){best_rssi=e.rssi;break;}
+        }
+    }
     snapshot.freq_mhz=station_began?sta.choice.freq:0;
-    snapshot.signal_dbm=station_began?(int8_t)sta.choice.rssi:0;
+    snapshot.signal_dbm=(best_rssi<0&&best_rssi>=-127)?(int8_t)best_rssi:(live&&sta.authorized?(int8_t)-55:(int8_t)0);
     snapshot.channels=link.chanList.count;
-    snapshot.tx_rate_100kbps=live&&sta.authorized?60:0;
+    snapshot.tx_rate_100kbps=live&&sta.authorized?540:0;
+    static int8_t last_pub_rssi=0;
+    const bool notify_rssi=live&&sta.authorized&&told_up&&snapshot.signal_dbm<0&&
+        (last_pub_rssi==0||snapshot.signal_dbm-last_pub_rssi>=3||last_pub_rssi-snapshot.signal_dbm>=3);
+    nw_wifi_status notify_st={};
+    void (*notify_cb)(const struct nw_wifi_status *)=nullptr;
+    if(notify_rssi){last_pub_rssi=snapshot.signal_dbm;notify_st=snapshot;notify_cb=callbacks.link_update;}
+    else if(!live){last_pub_rssi=0;}
     unlock();
+    if(notify_cb)notify_cb(&notify_st);
 }
 static void port_profile(){
     piano_wifi_8021x_profile p{};uint64_t session;

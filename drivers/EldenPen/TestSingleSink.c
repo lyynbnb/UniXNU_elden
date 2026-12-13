@@ -88,6 +88,29 @@ int main(void) {
     bad.in_range = 0;
     assert(elden_pen_pack_single_digitizer(&bad, 4095, &packed) == EldenPenRange);
 
-    puts("PASS: TestSingleSink (Report 3 62B->80B stylus+pose packing, ContactId=11, bounds)");
+    /* 5. AP501U physical side-button -> HID Invert+Eraser mapping (hold & toggle modes). */
+    uint8_t prev_btn = 0, tog = 0;
+    assert(elden_pen_pack_single_digitizer(&f, 4095, &packed) == 0);
+    /* mode 0: pass-through barrel (tip=1 | barrel=2 | in_range=16 = 19). */
+    assert(elden_pen_unpack_flags(elden_pen_apply_eraser_mode(packed, 0, &prev_btn, &tog)) == 19);
+    /* mode 1 (hold-to-erase): side button + tip -> invert(4) | eraser(8) | in_range(16) = 28, tip=0. */
+    uint64_t erased = elden_pen_apply_eraser_mode(packed, 1, &prev_btn, &tog);
+    assert(elden_pen_unpack_flags(erased) == 28);
+    /* mode 1 hover (tip=0, buttons=1) -> invert(4) | in_range(16) = 20. */
+    EldenPenFrame hover_btn = hover;
+    hover_btn.buttons = 1;
+    assert(elden_pen_pack_single_digitizer(&hover_btn, 4095, &packed) == 0);
+    assert(elden_pen_unpack_flags(elden_pen_apply_eraser_mode(packed, 1, &prev_btn, &tog)) == 20);
+    /* mode 2 (toggle-on-click): rising edge enables eraser, release keeps eraser, next press disables. */
+    assert(elden_pen_pack_single_digitizer(&f, 4095, &packed) == 0);
+    assert(elden_pen_unpack_flags(elden_pen_apply_eraser_mode(packed, 2, &prev_btn, &tog)) == 28 && tog == 1);
+    EldenPenFrame f_nobtn = f;
+    f_nobtn.buttons = 0;
+    assert(elden_pen_pack_single_digitizer(&f_nobtn, 4095, &packed) == 0);
+    assert(elden_pen_unpack_flags(elden_pen_apply_eraser_mode(packed, 2, &prev_btn, &tog)) == 28 && prev_btn == 0);
+    assert(elden_pen_pack_single_digitizer(&f, 4095, &packed) == 0);
+    assert(elden_pen_unpack_flags(elden_pen_apply_eraser_mode(packed, 2, &prev_btn, &tog)) == 19 && tog == 0);
+
+    puts("PASS: TestSingleSink (Report 3 62B->80B stylus+pose packing, ContactId=11, eraser modes, bounds)");
     return 0;
 }
