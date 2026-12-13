@@ -187,6 +187,8 @@ public:
         bool maxCapKnown=computeMaxCapacityPercent(eff,&maxCapPct);
         optional("MaximumCapacityPercent",maxCapKnown,maxCapPct);
         number("PermanentFailureStatus",0);
+        EldenAdapterPower ap=validateAdapterPower(raw,eff.external);
+        const uint32_t slowChargingReason=(eff.external && ap.valid && ap.mw>0 && ap.mw<7500 && eff.current_ma<0)?1u:0u;
         if(OSDictionary *cdata=OSDictionary::withCapacity(4)) {
             const auto putNum=[&](const char *k,uint32_t v) {
                 OSNumber *n=OSNumber::withNumber((unsigned long long)v,32);
@@ -195,11 +197,28 @@ public:
             const uint32_t notChargingReason=(!eff.external || eff.charging)?0u:(eff.input_suspended?0x400000u:0x1u);
             putNum("IsCharging",eff.charging?1u:0u);
             putNum("NotChargingReason",notChargingReason);
-            putNum("SlowChargingReason",0u);
+            putNum("SlowChargingReason",slowChargingReason);
             const OSSymbol *ckey=OSSymbol::withCString("ChargerData");
             if(ckey)setPSProperty(ckey,cdata);
             OSSafeReleaseNULL(ckey);
             cdata->release();
+        }
+        if(eff.external && ap.valid && ap.mv>0 && ap.ma>0) {
+            if(OSDictionary *adet=OSDictionary::withCapacity(4)) {
+                const auto putAd=[&](const char *k,uint32_t v) {
+                    OSNumber *n=OSNumber::withNumber((unsigned long long)v,32);
+                    if(n) {adet->setObject(k,n);n->release();}
+                };
+                putAd("Watts",(uint32_t)ap.watts);
+                putAd("Current",(uint32_t)ap.ma);
+                putAd("Voltage",(uint32_t)ap.mv);
+                const OSSymbol *akey=OSSymbol::withCString("AdapterDetails");
+                if(akey)setPSProperty(akey,adet);
+                OSSafeReleaseNULL(akey);
+                adet->release();
+            }
+        } else {
+            remove("AdapterDetails");
         }
         flag("FullyCharged",eff.fully_charged);flag("BatteryDataValid",true);
         remove("ErrorCondition");remove("EldenBatteryFailure");remove("EldenBatteryFailedEpoch");
@@ -207,7 +226,6 @@ public:
         number("EldenBatteryUnitsProfile",contract.profile);
         number("EldenBatterySampleAgeMs",(int64_t)ageMs,64);
         number("EldenBatteryCurrentMultiplier",contract.current_multiplier);
-        EldenAdapterPower ap=validateAdapterPower(raw,eff.external);
         optional("EldenAdapterType",ap.valid,ap.type);
         optional("EldenAdapterVoltageMv",ap.valid && ap.mv>0,ap.mv);
         optional("EldenAdapterCurrentMa",ap.valid && ap.ma>0,ap.ma);
@@ -235,6 +253,7 @@ public:
         remove("EldenAdapterCurrentMa");remove("EldenAdapterTotalIbusMa");
         remove("EldenAdapterMeasuredWatts");remove("EldenAdapterMeasuredMw");
         remove("EldenAdapterIsPD");
+        remove("AdapterDetails");
         flag("BatteryDataValid",false);number("EldenBatteryFailure",reason);
         number("EldenBatteryFailedEpoch",epoch);
         const OSSymbol *text=OSSymbol::withCString("EldenBatteryTelemetryUnavailable");

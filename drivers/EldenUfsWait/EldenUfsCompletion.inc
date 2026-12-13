@@ -68,7 +68,7 @@ static bool eldenUfsCompletionWait(uint32_t seen,uint64_t started,uint64_t deadl
     uint32_t micros=remaining/1000<1000?(uint32_t)(remaining/1000):1000;
     if(!micros)return false;
     if(assert_wait_timeout((event_t)&eldenUfsGen,THREAD_UNINT,micros,NSEC_PER_USEC)!=THREAD_WAITING)return false;
-    if(eldenUfsGeneration()!=seen||!eldenUfsIrqRunning()){
+    if(eldenUfsGeneration()!=seen||!eldenUfsIrqRunning()||!(read32(gHost.hc,0x58)&1)){
         clear_wait(current_thread(),THREAD_AWAKENED);return true;
     }
     __atomic_add_fetch(&eldenUfsSleeps,1ull,__ATOMIC_RELAXED);

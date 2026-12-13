@@ -171,7 +171,7 @@ class EldenBacklight : public AppleARMBacklight {
         if(changed)self->publish(self->context->chip.level);
         if(r>>63)report("\nELDEN_BACKLIGHT request=%u goal=%u fade-ms=%u actual=%u\n",
             __atomic_load_n(&self->requests,__ATOMIC_RELAXED),self->fade.to,self->fade.ms,self->context->chip.level);
-        if(level!=self->fade.to)self->arm(16);
+        if(level!=self->fade.to)self->arm(8);
     }
 public:
     void adopt(Context *c){context=c;}

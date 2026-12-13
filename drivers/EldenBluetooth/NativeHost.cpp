@@ -197,6 +197,9 @@ extern "C" int elden_bt_host_publish(const EldenWcnStartupIo *uart,const uint8_t
     uint32_t bt_ibs=1u;
     (void)PE_parse_boot_argn("elden-bt-ibs",&bt_ibs,sizeof(bt_ibs));
     h->bridge.ibs.sleep_enabled=bt_ibs?1u:0u;
+    uint32_t bt_le_fix=0u;
+    (void)PE_parse_boot_argn("elden-bt-le-fix",&bt_le_fix,sizeof(bt_le_fix));
+    h->bridge.le_mask_fix=bt_le_fix?1u:0u;
     uint32_t bt_clk_gate=kEldenBtClkGateDefault;
     (void)PE_parse_boot_argn("elden-bt-clk-gate",&bt_clk_gate,sizeof(bt_clk_gate));
     h->clk_gate_enabled=(bt_clk_gate==1u)?1u:0u;

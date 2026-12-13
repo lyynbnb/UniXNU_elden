@@ -10,7 +10,13 @@
 #include "upstream/WifiDp.h"
 #include "upstream/WifiNet.h"
 
+extern "C" int PE_parse_boot_argn(const char *arg_string,void *arg_ptr,int max_len);
+
 namespace {
+static bool wifi_rejoin_enabled(void){
+    unsigned v=0u;
+    return PE_parse_boot_argn("elden-wifi-rejoin",&v,sizeof(v))&&v!=0u;
+}
 using namespace pianowifi;
 static Ce ce;
 static HttRx htt;
@@ -18,6 +24,8 @@ static Link link;
 static Dp dp;
 static Sta sta;
 static StaEnv environment;
+static StaDma reoq_pool[8];
+static uint32_t reoq_slot;
 /* Empty aggregate braces make every slot including payload zero-initialized
  * in BSS; no C++ global constructor is allowed in the prelinked kernel. */
 static NetQueue tx_queue{};
@@ -96,7 +104,7 @@ static void publish_snapshot(){
     snapshot.state=disabled||stopping?NW_STA_OFF:live&&sta.authorized?NW_STA_UP:
         live?NW_STA_KEYS:station_began&&sta.step>=kStaAuth&&sta.step<=kStaPeerAssoc?NW_STA_AUTH:
         link.step==kLinkHandOff?NW_STA_IDLE:NW_STA_SCANNING;
-    snapshot.result=(sta.badKey||bad_key)?NW_RES_BAD_KEY:(sta.error&&!user_leave)?NW_RES_FAILED:NW_RES_OK;
+    snapshot.result=(sta.badKey||bad_key)?NW_RES_BAD_KEY:(sta.error&&!user_leave&&!(wifi_rejoin_enabled()&&profile_pending))?NW_RES_FAILED:NW_RES_OK;
     for(unsigned i=0;i<6;i++){snapshot.mac[i]=link.vdevMac[i];snapshot.bssid[i]=live?sta.bssid[i]:0;}
     snapshot.ssid_len=station_began?sta.ssidLength:0;
     for(unsigned i=0;i<32;i++)snapshot.ssid[i]=i<snapshot.ssid_len?sta.ssid[i]:0;
@@ -300,6 +308,13 @@ static void station_turn(uint64_t now){
     if(pending&&station_began&&revision!=join_revision&&!staFinished(sta))staStop(sta,now,300);
     if(pending&&connected&&sent&&(!station_began||staFinished(sta))){
         StaOptions o;o.chains=linkdetail::chainCountOf(link.caps.rfChains);o.holdMs=0;o.phy=desired_phy;
+        environment.reoq=reoq_pool[reoq_slot++%8u];
+        for(uint32_t ri=0;ri<environment.reoq.bytes;++ri)environment.reoq.va[ri]=0;
+#if defined(__aarch64__)
+        __asm__ volatile("dsb oshst" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
         sta.note=sta_notice;sta.ctx=owner_io.owner;staBegin(sta,o,environment,now);
         lock();
         if(profile_revision==revision){staSetProfile(sta,profile.ssid,profile.ssid_bytes,profile.security,profile.has_bssid?profile.bssid:nullptr,profile.key_is_pmk!=0);profile_pending=false;user_leave=false;join_revision=revision;sae_done_pending=false;}
@@ -365,8 +380,11 @@ extern "C" int elden_wifi_portable_prepare(const EldenPortableIo *io,void *cpu,u
         environment.frame[i].va=arenaAlloc(arena,kAssocFrameBytes,&environment.frame[i].bus);environment.frame[i].bytes=kAssocFrameBytes;
         if(!environment.frame[i].va)return -12;
     }
-    environment.reoq.va=arenaAlloc(arena,stadetail::kStaReoqBytes,&environment.reoq.bus);environment.reoq.bytes=stadetail::kStaReoqBytes;
-    if(!environment.reoq.va)return -12;
+    for(unsigned i=0;i<8u;i++){
+        reoq_pool[i].va=arenaAlloc(arena,stadetail::kStaReoqBytes,&reoq_pool[i].bus);reoq_pool[i].bytes=stadetail::kStaReoqBytes;
+        if(!reoq_pool[i].va)return -12;
+    }
+    reoq_slot=0;environment.reoq=reoq_pool[0];
     httFill(htt);const ChipIo chip{io->owner,io->read,io->write};
     dpProgram(dp,chip);ceProgram(ce,chip);
     LinkOptions options;options.htt=&htt;options.handOff=true;options.ownMacSet=true;
@@ -476,21 +494,34 @@ extern "C" int elden_wifi_station_connect(const uint8_t *ssid,size_t bytes,const
 extern "C" void elden_wifi_station_disconnect(void){if(!port.context)return;lock();leave_pending=true;user_leave=true;profile_pending=false;if(!power_off)power_off_rejoin=false;unlock();}
 extern "C" void elden_wifi_station_power(int on){
     if(!port.context)return;
+    const bool rejoin_fix=wifi_rejoin_enabled();
     if(!on){
         lock();
         power_off=true;
-        power_off_rejoin=false;
+        power_off_rejoin=rejoin_fix?(profile_set&&!bad_key&&!user_leave):false;
         leave_pending=true;user_leave=true;profile_pending=false;
         unlock();
         return;
     }
     lock();
+    const bool do_rejoin=rejoin_fix&&power_off_rejoin&&profile_set&&!bad_key;
     power_off=false;power_off_rejoin=false;
-    leave_pending=false;user_leave=false;
+    leave_pending=false;
     authorize_pending=false;sae_done_pending=false;
     netKeysReset(keys);group_completed=false;bad_key=false;
+    if(rejoin_fix){
+        profile_sent=false;link_sent=false;
+        if(do_rejoin){
+            user_leave=false;profile_pending=true;
+            profile_revision++;generation++;if(!generation)generation++;
+        }else{
+            user_leave=true;
+        }
+    }else{
+        user_leave=false;
+    }
     unlock();
-    notice(804,"station power on: ready for wifid join");
+    notice(804,do_rejoin?"station power on: auto-rejoining saved profile":"station power on: ready for wifid join");
 }
 extern "C" int elden_wifi_station_scan(const uint8_t *ssid,size_t bytes){
     if(bytes>32||(bytes&&!ssid))return -22;if(!prepared||stopping||disabled)return -108;
