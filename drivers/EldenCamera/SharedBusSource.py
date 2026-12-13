@@ -3,7 +3,7 @@ from pathlib import Path
 import hashlib,json,sys
 ROOT=Path(__file__).resolve().parents[2];HERE=Path(__file__).resolve().parent
 PINS={
- 'drivers/EldenBacklight/BacklightRuntime.cpp':'9418f7f7e3016e4d398a6d7d6b0f3053aa76b75309c61b65d827f617873cdcfa',
+ 'drivers/EldenBacklight/BacklightRuntime.cpp':'fa21137c5e29fba355e97326446e39a2eeb0c0a59a0fd7cc7898e5b0c7c8d933',
  'drivers/EldenBacklight/Platform.c':'6d5858ab192285fb8ecb49f18eb0d1968bf37880653098a499cd179f6c030f33',
  'drivers/EldenBacklight/Platform.h':'0ce5f80d24795b579b5f44198a4011d1c56464b59bc9585695959f55fea87f2b'}
 def derive(variant='original'):
@@ -16,7 +16,7 @@ def derive(variant='original'):
         sys.path.insert(0,str(ROOT/'drivers/EldenBacklight'))
         from PdPowerSource import source
         body=source()
-        if hashlib.sha256(body).hexdigest()!='c13b9554a10c986356d634d8c9f3a1d5ddaf8b03d20edbb91ef34fedd101d9a5':
+        if hashlib.sha256(body).hexdigest()!='e323c62233bd833b66b9fcb6838d20aa6c3e39018025cb29eb033b8de86a4a08':
             raise ValueError('Qualified original boot/PD backlight derivation changed')
         data['BacklightRuntime.cpp']=body.decode().replace('\r\n','\n')
     elif variant!='original':raise ValueError('Unknown backlight variant')

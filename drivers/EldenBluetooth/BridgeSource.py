@@ -40,11 +40,26 @@ def prepare(c_bytes, h_bytes):
     header=header.replace('    uint32_t pending;','    uint16_t pending_opcode;\n    uint32_t pending;')
     if hashlib.sha256(header.encode()).hexdigest()!='762c5dd0335f2c062ba1a191868ddce597280793da0eb1a148a5f76f73f91c24':
         raise ValueError('Derived bridge header differs')
+    header=header.replace('    uint32_t pending;','    uint32_t pending;\n    uint8_t le_mask_fix;',1)
     c_out=complete(text.encode()).decode('utf-8')
     def replace_ibs(old,new):
         nonlocal c_out
         if c_out.count(old)!=1:raise ValueError('Bridge IBS edit is ambiguous: '+old[:80])
         c_out=c_out.replace(old,new,1)
+    replace_ibs(
+        '    /* 成帧已经保证了包的长度，这里只有回和不回两种 */',
+        '    if (b->le_mask_fix && p[0] == PbH4Cmd && bytes == 12u && p[1] == 0x01u && p[2] == 0x20u && p[3] == 0x08u) {\n'
+        '        b->from_client.buf[4] |= 0x7fu; b->from_client.buf[5] |= 0xfau;\n'
+        '        b->from_client.buf[6] |= 0x86u; b->from_client.buf[9] &= (uint8_t)~0x01u;\n'
+        '    }\n'
+        '    if (b->le_mask_fix && p[0] == PbH4Cmd && bytes == 11u && p[1] == 0x35u && p[2] == 0x20u && p[3] == 0x07u) {\n'
+        '        /* A-03: WCN7861 rejects LE_Set_Advertising_Set_Random_Address (0x2035) with status=0x42;\n'
+        '         * synthesize a clean Command Complete (status=0x00) when gated by elden-bt-le-fix=1. */\n'
+        '        static const uint8_t cc2035[7] = { 0x04u, PbEvtCommandComplete, 0x04u, 0x01u, 0x35u, 0x20u, 0x00u };\n'
+        '        answer(b, cc2035, sizeof cc2035);\n'
+        '        return;\n'
+        '    }\n'
+        '    /* 成帧已经保证了包的长度，这里只有回和不回两种 */')
     replace_ibs(
         '        b->up_at = b->active_at = now;',
         '        b->up_at = b->active_at = now;\n'

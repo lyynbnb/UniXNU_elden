@@ -49,6 +49,8 @@ static int input_release_error;
 static uint32_t dt2w_wake_seq;
 constexpr uint64_t kDt2wOwner=0x454c444e574b31ULL,kDt2wEpoch=1ULL;
 constexpr unsigned kDt2wEnterDelayMs=800u,kDt2wSettleMs=50u,kDt2wPocketStormLimit=16u;
+constexpr unsigned kDt2wActiveTapPressMaxMs=300u,kDt2wActiveDoubleTapWindowMs=600u;
+constexpr unsigned kDt2wActiveTapSlopRaw=2500u;
 static void log(const char *format,...){
     char line[320];va_list args;va_start(args,format);vsnprintf(line,sizeof(line),format,args);va_end(args);
     for(const char *p=line;*p;++p)elden_usb_log_putc(*p);
@@ -255,8 +257,20 @@ static __attribute__((noinline)) int panel_sleep_restore(Context *c,const EldenN
     c->hidWaits=0;
     return rc;
 }
+static uint64_t dt2w_now_ms(void){
+    uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);return ns/1000000ULL;
+}
+static unsigned dt2w_abs_diff(uint32_t a,uint32_t b){return a>=b?(a-b):(b-a);}
+static unsigned dt2w_drain_latched_irq(Context *c){
+    unsigned drained=0u;
+    for(unsigned i=0;i<4u&&(c->region[EldenTouchIrq].read(4)&1u)==0u;++i){
+        if(elden_nvt_points(&c->device,c->dt2w_packet)!=0)break;
+        drained++;
+    }
+    return drained;
+}
 static __attribute__((noinline)) int dt2w_sleep_cycle(Context *c,const EldenNvtImage *image,
-    unsigned dt2w_mode,uint32_t off_gen){
+    unsigned dt2w_mode,unsigned dt2w_fix,unsigned fb_rot,bool panel_asleep,uint32_t off_gen){
     release_contacts(c);
     if(!c->dt2w_irq_acquired){
         int arc=elden_wake_native_irq_acquire(kDt2wOwner,kDt2wEpoch,c,dt2w_irq_gate);
@@ -267,29 +281,44 @@ static __attribute__((noinline)) int dt2w_sleep_cycle(Context *c,const EldenNvtI
         }
         c->dt2w_irq_acquired=true;
     }
-    c->device.last_page=UINT32_MAX;
-    int rc=elden_nvt_low_power_command(&c->device,true);
-    if(rc){
-        c->dt2w_latched_off=true;
-        log("\nELDEN_DT2W fallback rc=%d stage=wkg-cmd\n",rc);
-        return 0;
+    const bool use_active_irq=(dt2w_fix==1u&&!panel_asleep);
+    int rc=0;
+    if(!use_active_irq){
+        c->device.last_page=UINT32_MAX;
+        rc=elden_nvt_low_power_command(&c->device,true);
+        if(rc){
+            c->dt2w_latched_off=true;
+            log("\nELDEN_DT2W fallback rc=%d stage=wkg-cmd\n",rc);
+            return 0;
+        }
+        IOSleep(kDt2wSettleMs);
+        if(elden_touch_run_state(&run_control)!=EldenTouchRunning||
+           ((__atomic_load_n(&elden_screen_off_state,__ATOMIC_ACQUIRE)&1u)==0u)){
+            return dt2w_restore(c,image,0u,0u,false);
+        }
     }
-    IOSleep(kDt2wSettleMs);
-    if(elden_touch_run_state(&run_control)!=EldenTouchRunning||
-       ((__atomic_load_n(&elden_screen_off_state,__ATOMIC_ACQUIRE)&1u)==0u)){
-        return dt2w_restore(c,image,0u,0u,false);
-    }
+    unsigned drained=0u;
+    if(dt2w_fix!=0u)drained=dt2w_drain_latched_irq(c);
     uint32_t stale=0;
     (void)elden_wake_native_irq_take(kDt2wOwner,kDt2wEpoch,&stale);
     rc=elden_wake_native_irq_arm(kDt2wOwner,kDt2wEpoch);
     if(rc){
         c->dt2w_latched_off=true;
         log("\nELDEN_DT2W fallback rc=%d stage=arm\n",rc);
-        return dt2w_restore(c,image,0u,0u,false);
+        return use_active_irq?0:dt2w_restore(c,image,0u,0u,false);
     }
-    log("\nELDEN_DT2W enter wkg=0x13 gen=%u irq652=armed mode=%u\n",off_gen,dt2w_mode);
+    if(dt2w_fix!=0u){
+        log("\nELDEN_DT2W enter path=%s fix=%u gen=%u irq652=armed mode=%u gpio162=%u tlmm=%x drained=%u panel_asleep=%u\n",
+            use_active_irq?"active-irq":"wkg-0x13",dt2w_fix,off_gen,dt2w_mode,
+            c->region[EldenTouchIrq].read(4)&1u,c->region[EldenTouchIrq].read(0),drained,panel_asleep?1u:0u);
+    }else{
+        log("\nELDEN_DT2W enter wkg=0x13 gen=%u irq652=armed mode=%u\n",off_gen,dt2w_mode);
+    }
     bool in_deep_sleep=false,wake_sent=false;
     unsigned total_irqs=0u,non15_irqs=0u;
+    bool tap_down=false,tap_invalid=false,have_first_tap=false;
+    uint64_t tap_down_ms=0ULL,first_tap_ms=0ULL;
+    uint32_t tap_down_x=0u,tap_down_y=0u,first_tap_x=0u,first_tap_y=0u;
     while(elden_touch_run_state(&run_control)==EldenTouchRunning&&
           ((__atomic_load_n(&elden_screen_off_state,__ATOMIC_ACQUIRE)&1u)!=0u)){
         const void *irq_ev=(!in_deep_sleep&&!wake_sent)?elden_wake_native_irq_event():nullptr;
@@ -334,9 +363,84 @@ static __attribute__((noinline)) int dt2w_sleep_cycle(Context *c,const EldenNvtI
             log("\nELDEN_DT2W fallback rc=%d stage=points\n",rc);
             break;
         }
+        bool double_tap_hit=false;
         EldenWakeGesture g={};
-        int grc=elden_wake_gesture(c->dt2w_packet,sizeof(c->dt2w_packet),1,&g);
-        if(grc==EldenWakeDoubleTap){
+        int grc=0;
+        if(use_active_irq){
+            bool points_err=false;
+            auto process_active_frame=[&](uint64_t ts_ms)->void{
+                elden_nvt_frame df={};
+                int dec=elden_nvt_decode_rotated(c->dt2w_packet,sizeof(c->dt2w_packet),ELDEN_TOUCH_RAW_MAX_X,ELDEN_TOUCH_RAW_MAX_Y,fb_rot,&df);
+                if(dec!=0){
+                    non15_irqs++;
+                    if(tap_down)tap_invalid=true;
+                    return;
+                }
+                if(df.count==1u){
+                    const uint32_t rx=df.contacts[0].raw_x,ry=df.contacts[0].raw_y;
+                    if(!tap_down){tap_down=true;tap_invalid=false;tap_down_ms=ts_ms;tap_down_x=rx;tap_down_y=ry;}
+                    else if(dt2w_abs_diff(rx,tap_down_x)>kDt2wActiveTapSlopRaw||dt2w_abs_diff(ry,tap_down_y)>kDt2wActiveTapSlopRaw){tap_invalid=true;}
+                }else if(df.count>1u){
+                    if(!tap_down){tap_down=true;tap_down_ms=ts_ms;}
+                    tap_invalid=true;
+                }else if(tap_down){
+                    const uint64_t dur=ts_ms>=tap_down_ms?(ts_ms-tap_down_ms):0ULL;
+                    if(!tap_invalid&&dur<=kDt2wActiveTapPressMaxMs){
+                        if(have_first_tap&&(tap_down_ms>=first_tap_ms&&(tap_down_ms-first_tap_ms)<=kDt2wActiveDoubleTapWindowMs)&&
+                           dt2w_abs_diff(tap_down_x,first_tap_x)<=kDt2wActiveTapSlopRaw&&
+                           dt2w_abs_diff(tap_down_y,first_tap_y)<=kDt2wActiveTapSlopRaw){
+                            double_tap_hit=true;have_first_tap=false;
+                        }else{
+                            have_first_tap=true;first_tap_ms=ts_ms;first_tap_x=tap_down_x;first_tap_y=tap_down_y;
+                        }
+                    }else{
+                        have_first_tap=false;
+                        non15_irqs++;
+                    }
+                    tap_down=false;tap_invalid=false;
+                }
+            };
+            process_active_frame(dt2w_now_ms());
+            while(tap_down&&non15_irqs<kDt2wPocketStormLimit&&
+                  elden_touch_run_state(&run_control)==EldenTouchRunning&&
+                  ((__atomic_load_n(&elden_screen_off_state,__ATOMIC_ACQUIRE)&1u)!=0u)){
+                const uint64_t poll_ms=dt2w_now_ms();
+                if(poll_ms>=tap_down_ms&&(poll_ms-tap_down_ms)>kDt2wActiveTapPressMaxMs+100ULL){
+                    tap_down=false;tap_invalid=false;have_first_tap=false;non15_irqs++;
+                    break;
+                }
+                IOSleep(4);
+                if(elden_touch_run_state(&run_control)!=EldenTouchRunning||
+                   ((__atomic_load_n(&elden_screen_off_state,__ATOMIC_ACQUIRE)&1u)==0u))break;
+                rc=elden_nvt_points(&c->device,c->dt2w_packet);
+                if(rc){
+                    c->dt2w_latched_off=true;
+                    log("\nELDEN_DT2W fallback rc=%d stage=points\n",rc);
+                    points_err=true;
+                    break;
+                }
+                process_active_frame(dt2w_now_ms());
+            }
+            if(points_err)break;
+            if(tap_down){tap_down=false;tap_invalid=false;}
+            if(double_tap_hit){
+                log("\nELDEN_DT2W active-irq double-tap raw=%u,%u gen=%u irqs=%u mode=%u\n",
+                    tap_down_x,tap_down_y,off_gen,total_irqs,dt2w_mode);
+                if(dt2w_mode==1u){
+                    int wrc=(&elden_hid_request_wake_only)?elden_hid_request_wake_only(off_gen):-19;
+                    log("\nELDEN_DT2W wake-request rc=%d gen=%u\n",wrc,off_gen);
+                    if(wrc==0){wake_sent=true;continue;}
+                }else{
+                    log("\nELDEN_DT2W diag-hit active-irq gen=%u irqs=%u non15=%u no-wake=1\n",off_gen,total_irqs,non15_irqs);
+                }
+            }else if(non15_irqs>=kDt2wPocketStormLimit){
+                log("\nELDEN_DT2W pocket-storm non15=%u -> deep-sleep 0x11 gen=%u\n",non15_irqs,off_gen);
+                c->device.last_page=UINT32_MAX;
+                int drc=elden_nvt_low_power_command(&c->device,false);
+                if(drc){c->dt2w_latched_off=true;log("\nELDEN_DT2W fallback rc=%d stage=deep-sleep\n",drc);break;}
+                in_deep_sleep=true;continue;
+            }
+        }else if((grc=elden_wake_gesture(c->dt2w_packet,sizeof(c->dt2w_packet),1,&g))==EldenWakeDoubleTap){
             log("\nELDEN_DT2W gesture id=%u raw=%u key=%u gen=%u mode=%u\n",
                 g.id,g.raw_id,g.linux_key,off_gen,dt2w_mode);
             if(dt2w_mode==1u){
@@ -376,6 +480,13 @@ static __attribute__((noinline)) int dt2w_sleep_cycle(Context *c,const EldenNvtI
             log("\nELDEN_DT2W fallback rc=%d stage=rearm\n",rc);
             break;
         }
+    }
+    if(use_active_irq&&!in_deep_sleep){
+        (void)elden_wake_native_irq_disarm(kDt2wOwner,kDt2wEpoch);
+        release_contacts(c);
+        c->errors=0;c->hidWaits=0;
+        log("\nELDEN_DT2W restore path=active-irq upload=0 ms=0 irqs=%u non15=%u deep=0\n",total_irqs,non15_irqs);
+        return 0;
     }
     return dt2w_restore(c,image,total_irqs,non15_irqs,in_deep_sleep);
 }
@@ -451,12 +562,14 @@ static void run(unsigned mode){
     unsigned fb_rot=0;
     if(!PE_parse_boot_argn("sheng-fb-rotate",&fb_rot,sizeof(fb_rot)))PE_parse_boot_argn("sfr",&fb_rot,sizeof(fb_rot));
     if(fb_rot!=1&&fb_rot!=3)fb_rot=0;
-    unsigned touch_backoff=1,dt2w_mode=0;
+    unsigned touch_backoff=1,dt2w_mode=0,dt2w_fix=0;
     PE_parse_boot_argn("elden-touch-backoff",&touch_backoff,sizeof(touch_backoff));
     PE_parse_boot_argn("elden-dt2w",&dt2w_mode,sizeof(dt2w_mode));
+    PE_parse_boot_argn("elden-dt2w-fix",&dt2w_fix,sizeof(dt2w_fix));
     if(dt2w_mode>2u)dt2w_mode=0u;
-    log("\nELDEN_TOUCH real-input start gpio-irq=162 poll-ms=%u fast=%u backoff=%u dt2w=%u raw-max=19040,30400 normalized-max=32767 rotate=%u no-panel-reset=1\n",
-        c->fast_mode?1u:8u,(unsigned)c->fast_mode,touch_backoff?1u:0u,dt2w_mode,fb_rot);
+    if(dt2w_fix>2u)dt2w_fix=0u;
+    log("\nELDEN_TOUCH real-input start gpio-irq=162 poll-ms=%u fast=%u backoff=%u dt2w=%u dt2w-fix=%u raw-max=19040,30400 normalized-max=32767 rotate=%u no-panel-reset=1\n",
+        c->fast_mode?1u:8u,(unsigned)c->fast_mode,touch_backoff?1u:0u,dt2w_mode,dt2w_fix,fb_rot);
     c->streaming=true;
     uint32_t idle_polls=0,last_irq=c->region[EldenTouchIrq].read(4)&1u;
     uint32_t screen_off_ms=0;bool screen_backed_off=false;
@@ -471,6 +584,15 @@ static void run(unsigned mode){
     };
     while(elden_touch_run_state(&run_control)==EldenTouchRunning){
         if(panel_is_asleep()){
+            if(dt2w_fix!=0u&&dt2w_mode!=0u&&!c->dt2w_latched_off&&(&elden_screen_off_state!=nullptr)){
+                uint32_t off_gen=__atomic_load_n(&elden_screen_off_state,__ATOMIC_ACQUIRE);
+                if((off_gen&1u)!=0u){
+                    int drc=dt2w_sleep_cycle(c,&image,dt2w_mode,dt2w_fix,fb_rot,true,off_gen);
+                    screen_off_ms=0;
+                    if(drc){finish(c,drc);return;}
+                    continue;
+                }
+            }
             if(!panel_sleep_paused){
                 release_contacts(c);
                 panel_sleep_paused=true;
@@ -551,7 +673,7 @@ static void run(unsigned mode){
                 }else{
                     uint32_t off_gen=__atomic_load_n(&elden_screen_off_state,__ATOMIC_ACQUIRE);
                     if((off_gen&1u)!=0u){
-                        int drc=dt2w_sleep_cycle(c,&image,dt2w_mode,off_gen);
+                        int drc=dt2w_sleep_cycle(c,&image,dt2w_mode,dt2w_fix,fb_rot,false,off_gen);
                         screen_off_ms=0;
                         if(drc){finish(c,drc);return;}
                     }
@@ -578,8 +700,9 @@ static void run(unsigned mode){
         if(screen_backed_off){screen_backed_off=false;log("\nELDEN_TOUCH screen-on resume=%ums frames=%u\n",c->fast_mode?1u:8u,c->frames);}
         screen_off_ms=0;
         if(c->fast_mode){
+            const bool pen_active=(packet[66]!=0u);
             uint32_t irq=c->region[EldenTouchIrq].read(4)&1u;
-            if(frame.count>0||irq==0u||irq!=last_irq){
+            if(frame.count>0||pen_active||irq==0u||irq!=last_irq){
                 idle_polls=0;IOSleep(1);
             }else{
                 if(idle_polls<4u){idle_polls++;IOSleep(2);}
