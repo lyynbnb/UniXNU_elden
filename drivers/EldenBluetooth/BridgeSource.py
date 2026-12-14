@@ -40,7 +40,7 @@ def prepare(c_bytes, h_bytes):
     header=header.replace('    uint32_t pending;','    uint16_t pending_opcode;\n    uint32_t pending;')
     if hashlib.sha256(header.encode()).hexdigest()!='762c5dd0335f2c062ba1a191868ddce597280793da0eb1a148a5f76f73f91c24':
         raise ValueError('Derived bridge header differs')
-    header=header.replace('    uint32_t pending;','    uint32_t pending;\n    uint8_t le_mask_fix;\n    uint8_t le_scan_coex;\n    uint8_t le_perf_tune;\n    uint8_t wifi_2g_active;\n    uint8_t wifi_eapol_active;\n    uint16_t wifi_2g_freq_mhz;',1)
+    header=header.replace('    uint32_t pending;','    uint32_t pending;\n    uint8_t le_mask_fix;\n    uint8_t le_scan_coex;\n    uint8_t le_perf_tune;\n    uint8_t wifi_2g_active;\n    uint8_t wifi_eapol_active;\n    uint16_t wifi_2g_freq_mhz;\n    uint32_t acl_out, acl_in, sco_out, sco_in;',1)
     c_out=complete(text.encode()).decode('utf-8')
     def replace_ibs(old,new):
         nonlocal c_out
@@ -270,4 +270,19 @@ def prepare(c_bytes, h_bytes):
         '    if (b->link == PbLinkUp) check_guards(b, now);\n'
         '    if (b->link != PbLinkUp) sleep_ms = PbBridgeStop;\n'
         '    else if (b->ibs.sleep_enabled && b->ibs.tx == PbIbsWaking) sleep_ms = PbBridgeBusyPollMs;')
+    replace_ibs(
+        '    b->packets_out++;\n    const uint8_t *p = b->out;',
+        '    b->packets_out++;\n    const uint8_t *p = b->out;\n'
+        '    if (p[0] == PbH4Acl) b->acl_out++;\n'
+        '    else if (p[0] == PbH4Sco) b->sco_out++;')
+    replace_ibs(
+        '    } else if (!ring_put(&b->to_client, f, bytes)) {\n'
+        '        b->up_full++;                   /* PbBridgeReadRoom 管着，到不了这里 */\n'
+        '    }',
+        '    } else if (!ring_put(&b->to_client, f, bytes)) {\n'
+        '        b->up_full++;                   /* PbBridgeReadRoom 管着，到不了这里 */\n'
+        '    } else {\n'
+        '        if (f[0] == PbH4Acl) b->acl_in++;\n'
+        '        else if (f[0] == PbH4Sco) b->sco_in++;\n'
+        '    }')
     return c_out.encode('utf-8'),header.encode()

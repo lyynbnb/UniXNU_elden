@@ -30,6 +30,8 @@ extern "C" {
 #define ELDEN_COMPAT_LOCATION_LIBRARY     "/usr/lib/libEldenLocation.dylib"
 #define ELDEN_COMPAT_ACTIVATION_LIBRARY   "/usr/lib/libEldenActivation.dylib"
 #define ELDEN_COMPAT_APPLEID_LIBRARY      "/usr/lib/libEldenAppleID.dylib"
+#define ELDEN_COMPAT_INSTALL_POLICY_LIB   "/usr/lib/libEldenInstallPolicy.dylib"
+#define ELDEN_COMPAT_INSTALL_POLICY_ARG   "elden-install-policy"
 #define ELDEN_COMPAT_PRETRANSLATED_PREFIX "/private/var/Elden/pretranslated"
 
 /* Exact iPadOS 17 (21H461 / xnu-10063.141.1) AMFI dyld policy syscall contract. */
@@ -53,6 +55,17 @@ const char *elden_compat_library_for_path(const char *path,
                                           bool is_third_party_app,
                                           bool location_disabled,
                                           bool appleid_disabled);
+
+/*
+ * Extended resolver adding opt-in /usr/libexec/installd -> libEldenInstallPolicy.dylib
+ * (harvested from ios-on-switch-lmao 5924d8be48 SwitchInstallPolicy; default OFF,
+ * +0 B default boot-args, enabled only when elden-install-policy=1 is set).
+ */
+const char *elden_compat_library_for_path_v2(const char *path,
+                                             bool is_third_party_app,
+                                             bool location_disabled,
+                                             bool appleid_disabled,
+                                             bool install_policy_enabled);
 
 /*
  * Apply 21H461 AMFI syscall 90 dyld flags (0x43) ONLY when:

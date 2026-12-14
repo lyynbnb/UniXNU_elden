@@ -147,7 +147,8 @@ uint32_t elden_touch_filter_sweep_ghosts(EldenTouchFilter *f, uint64_t now_us) {
     uint32_t purged = 0U;
     for (uint32_t i = 0U; i < ELDEN_TOUCH_MAX_SLOTS; ++i) {
         EldenTouchSlotState *s = &f->slots[i];
-        if (s->active && now_us >= s->last_move_us + ELDEN_TOUCH_GHOST_TIMEOUT_US) {
+        /* Check last_sample_us (not last_move_us) so a live held MOBA joystick is not purged. */
+        if (s->active && now_us >= s->last_sample_us + ELDEN_TOUCH_GHOST_TIMEOUT_US) {
             s->active = false;
             s->panning = false;
             s->frame_count = 0U;

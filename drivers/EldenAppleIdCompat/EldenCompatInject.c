@@ -69,10 +69,11 @@ bool elden_compat_is_appstore_container(const char *path) {
     return false;
 }
 
-const char *elden_compat_library_for_path(const char *path,
-                                          bool is_third_party_app,
-                                          bool location_disabled,
-                                          bool appleid_disabled) {
+const char *elden_compat_library_for_path_v2(const char *path,
+                                             bool is_third_party_app,
+                                             bool location_disabled,
+                                             bool appleid_disabled,
+                                             bool install_policy_enabled) {
     if (is_third_party_app || path == NULL || path[0] != '/') {
         return NULL;
     }
@@ -83,6 +84,9 @@ const char *elden_compat_library_for_path(const char *path,
         path += pre_len;
     }
 
+    if (install_policy_enabled && cstr_eq(path, "/usr/libexec/installd")) {
+        return ELDEN_COMPAT_INSTALL_POLICY_LIB;
+    }
     if (!location_disabled && cstr_eq(path, "/usr/libexec/locationd")) {
         return ELDEN_COMPAT_LOCATION_LIBRARY;
     }
@@ -107,6 +111,14 @@ const char *elden_compat_library_for_path(const char *path,
         }
     }
     return elden_compat_is_appstore_container(path) ? ELDEN_COMPAT_APPLEID_LIBRARY : NULL;
+}
+
+const char *elden_compat_library_for_path(const char *path,
+                                          bool is_third_party_app,
+                                          bool location_disabled,
+                                          bool appleid_disabled) {
+    return elden_compat_library_for_path_v2(path, is_third_party_app,
+                                            location_disabled, appleid_disabled, false);
 }
 
 bool elden_compat_apply_amfi_dyld_flags(uint32_t p_lflag,
