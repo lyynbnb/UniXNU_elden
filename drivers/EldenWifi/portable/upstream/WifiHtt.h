@@ -81,7 +81,13 @@ inline uint32_t get32(const uint8_t *at)
   for (unsigned i = 0; i < 4; ++i) v |= uint32_t(at[i]) << (8 * i);
   return v;
 }
-inline uint32_t load(volatile uint32_t *p) { return p ? *p : 0; }
+inline uint32_t load(volatile uint32_t *p)
+{
+  if (!p) return 0;
+  const uint32_t v = *p;
+  __atomic_thread_fence(__ATOMIC_ACQUIRE);
+  return v;
+}
 inline void store(volatile uint32_t *p, uint32_t v)
 {
   if (p) *p = v;
@@ -292,7 +298,17 @@ inline void httRefillFlush(HttRx &rx)
 {
   using namespace httdetail;
   HttRing &r = rx.ring[kHttRefill];
-  if (r.planned) store(r.head, r.ours * r.entryWords);
+  if (r.planned) {
+#if defined(__aarch64__)
+    __asm__ volatile("dmb oshst" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
+    store(r.head, r.ours * r.entryWords);
+#if defined(__aarch64__)
+    __asm__ volatile("dsb oshst" ::: "memory");
+#endif
+  }
 }
 
 // Buffer `buffer` (its cookie) into the refill ring again; false when it is not one of the refill ring's or there is no room.

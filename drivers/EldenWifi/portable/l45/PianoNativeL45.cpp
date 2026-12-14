@@ -1270,10 +1270,12 @@ int nw_wifi_step(void)
         const uint32_t d_tx_mbps = ((ps.tx_bytes - g_prev_tx_bytes) * 8u) / 1000000u;
         g_prev_rx_frames = st.rx_frames; g_prev_tx_frames = st.tx_frames;
         g_prev_rx_bytes = ps.rx_bytes; g_prev_tx_bytes = ps.tx_bytes;
-        l45_log(4, "ELDEN_WIFI_PERF_STAT flags=0x%x rx=%upps/%uMbps tx=%upps/%uMbps ba_win=%u addba=%u/%u delba=%u drop_nb=%u/%u/%u win_hit=%llu/%llu",
+        l45_log(4, "ELDEN_WIFI_PERF_STAT flags=0x%x rx=%upps/%uMbps tx=%upps/%uMbps ba_win=%u addba=%u/%u delba=%u drop_nb=%u/%u/%u win_hit=%llu/%llu rec=%u/%u ld=%u exc=%u/%u rel=%u rf=%u/%u",
                 ps.perf_flags, d_rx_pkts, d_rx_mbps, d_tx_pkts, d_tx_mbps, ps.max_ba_win,
                 ps.addba_rx, ps.addba_resp_tx, ps.delba_rx, ps.tx_no_buf, ps.tx_ring_full, ps.tx_queue_full,
-                (unsigned long long)g_chip_window_hits, (unsigned long long)g_chip_window_misses);
+                (unsigned long long)g_chip_window_hits, (unsigned long long)g_chip_window_misses,
+                ps.rx_recycled, ps.rx_recycle_full, ps.rx_link_desc, ps.exc_entries, ps.exc_links,
+                ps.rel_entries, ps.refill_taken, ps.refill_posted);
         if (g_aspm_mode != 0u || g_aspm.applied || g_aspm.failures) {
             l45_log(4, "ELDEN_WIFI_ASPM_STAT mode=%u applied=%u blocked=%u ltssm=0x%02x samples=%llu l1=%llu l0=%llu other=%llu",
                     g_aspm_mode, g_aspm.applied, g_aspm.blocked, g_aspm.lastLtssm,

@@ -589,12 +589,26 @@ inline uint32_t dpPoll(Dp &dp, const ChipIo &io, Deliver deliver)
       ++seen;
       ++dp.st.rxEntries;
       const uint32_t info0 = get32(e + 28), msdu = get32(e + 16);
-      if (info0 & kDpReoBufTypeLinkDesc) {   // a link descriptor on the data ring: not ours to read at this level
+      HttRx *rx = dp.rx;
+      if (info0 & kDpReoBufTypeLinkDesc) {   // W52-S13: unpack link descriptor MSDU buffers so ba_win=64 never leaks refill slots
         ++dp.st.rxLinkDesc;
+        const uint32_t index = cookieOf(e);
+        if (rx && dp.linkVa && index < dp.linkDescs && addrOf(e) == dp.linkBus + uint64_t(index) * kDpLinkDescBytes) {
+          const uint8_t *link = dp.linkVa + uint64_t(index) * kDpLinkDescBytes;
+          for (uint32_t m = 0; m < kDpMsdusPerLink; ++m) {
+            const uint8_t *info = link + kDpLinkMsduAt + m * kDpLinkMsduBytes;
+            const uint64_t bus = addrOf(info);
+            if (!bus) break;
+            const uint32_t c = cookieOf(info);
+            if (c + 1 < kRxRefillEntries && bus == rx->refillBus[c]) {
+              if (httRefillPostDeferred(*rx, c)) ++dp.st.rxRecycled;
+              else ++dp.st.rxRecycleFull;
+            }
+          }
+        }
         continue;
       }
       const uint32_t cookie = cookieOf(e);
-      HttRx *rx = dp.rx;
       if (!rx || cookie + 1 >= kRxRefillEntries || addrOf(e) != rx->refillBus[cookie]) {
         ++dp.st.rxBadCookie;
         continue;

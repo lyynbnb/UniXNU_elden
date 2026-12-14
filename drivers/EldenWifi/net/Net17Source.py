@@ -28,20 +28,27 @@ def source():
         if hashlib.sha256(data).hexdigest() not in allowed:raise ValueError('Frozen network donor changed')
     text=(ROOT/'upstream17/WifiNet.cpp').read_text(encoding='utf-8')
     text=replace(text,'#include "nw_abi.h"',
-        '#include "nw_abi.h"\n#include "EldenNet17.h"\n#include "EldenWifiDatapathWave33a.c"\n#include <sys/errno.h>\n'
+        '#include "nw_abi.h"\n#include "EldenNet17.h"\n#include "EldenWifiDatapathWave33a.c"\n#include <kern/clock.h>\n#include <sys/errno.h>\n'
         'extern "C" void elden_wifi_station_set_powersave(int) __attribute__((weak_import));\n'
         'extern "C" int elden_wifi_station_get_powersave(void) __attribute__((weak_import));')
     text=replace(text,'kEvAssocDone = 9, kEvScanDone = 10 };',
         'kEvAssocDone = 9, kEvScanDone = 10, kEvRssiChanged = 39 };')
     # Wave 40 #04: WPA3-SAE / PMF Apple80211 IOCTL constants & 21H461 assoc_request layout
+    # Wave 52-S13: 21H461 IOCTL parity (6,18,25,102,104,115,207,255,256,365,383,470,471,473)
+    text=replace(text,'kPowerSave = 5, kTxPower = 7,',
+        'kPowerSave = 5, kProtMode = 6, kTxPower = 7,')
+    text=replace(text,'kNoise = 17, kPower = 19,',
+        'kNoise = 17, kIntMit = 18, kPower = 19,')
+    text=replace(text,'kDisassociate = 22, kSupportedChannels = 27,',
+        'kDisassociate = 22, kHostApMode = 25, kSupportedChannels = 27,')
     text=replace(text,'kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,',
         'kDriverVersion = 43, kHardwareVersion = 44, kRsnIe = 46, kCountryCode = 51, kMcs = 57,')
     text=replace(text,'kCurrentNetwork = 103, kChannelsInfo = 207,',
-        'kCurrentNetwork = 103, kRssiBounds = 106, kChannelsInfo = 207,')
+        'kBtCoexFlags = 102, kCurrentNetwork = 103, kBtPower = 104, kRssiBounds = 106, kPowerDebugInfo = 115, kChannelsInfo = 207,')
     text=replace(text,'kScanReqMultiple = 86, kScanCacheClear = 90,',
         'kScanReqMultiple = 86, kClearPmksaCache = 89, kScanCacheClear = 90,')
     text=replace(text,'kHwSupportedChannels = 254,',
-        'kHwSupportedChannels = 254, kRsnXe = 457,')
+        'kHwSupportedChannels = 254, kBtCoexProfile = 255, kBtCoexProfileActive = 256, kDisplayState = 365, kSetProperty = 383, kRsnXe = 457, kDhcpRenewalData = 470, kMovingNetwork = 471, kMimoConfig = 473,')
     text=replace(text,
         '  uint32_t key_version, key_length, key_cipher; uint16_t key_flags, key_index; uint8_t key[64]; uint8_t rest[0x250 - 0x88];',
         '  uint32_t key_version, key_length, key_cipher; uint16_t key_flags, key_index; uint8_t key[64];\n'
@@ -54,16 +61,51 @@ def source():
         '              __builtin_offsetof(assoc_request, key) == 0x48 && __builtin_offsetof(assoc_request, rsn_ie_len) == 0xcc &&\n'
         '              __builtin_offsetof(assoc_request, rsn_ie) == 0xce && __builtin_offsetof(assoc_request, flags) == 0x1cf &&\n'
         '              __builtin_offsetof(assoc_request, fallback_pmk_len) == 0x1d4 && __builtin_offsetof(assoc_request, fallback_pmk) == 0x1d8, "association layout");')
+    text=replace(text,'static_assert(sizeof(link_event) == 32, "link event layout");',
+        'static_assert(sizeof(link_event) == 32, "link event layout");\n'
+        'struct channels_info_data {\n'
+        '  uint32_t version; uint8_t pad0[8]; uint16_t count; uint8_t pad1[0x320];\n'
+        '  uint8_t ch_num[400]; uint8_t indoor_restricted[400]; uint8_t dfs[400]; uint8_t passive[400];\n'
+        '  uint8_t width_40mhz[400]; uint8_t width_80mhz[400]; uint8_t pad2[0x642];\n'
+        '  uint32_t ch_bitmap[400]; uint8_t pad3[0x190]; uint8_t is_6g[400]; uint8_t pad4[0xaf0];\n'
+        '};\n'
+        'static_assert(sizeof(channels_info_data) == 0x2720 && __builtin_offsetof(channels_info_data, count) == 0x000c &&\n'
+        '              __builtin_offsetof(channels_info_data, ch_num) == 0x032e && __builtin_offsetof(channels_info_data, dfs) == 0x064e &&\n'
+        '              __builtin_offsetof(channels_info_data, width_40mhz) == 0x096e && __builtin_offsetof(channels_info_data, width_80mhz) == 0x0afe &&\n'
+        '              __builtin_offsetof(channels_info_data, ch_bitmap) == 0x12d0 && __builtin_offsetof(channels_info_data, is_6g) == 0x1aa0, "channels_info layout");\n'
+        'struct power_debug_info_data {\n'
+        '  uint32_t instant_time_stamp, instant_associated_sleep_duration, instant_unassociated_sleep_duration;\n'
+        '  uint8_t pad0[0x40]; uint32_t instant_user_scan_count; uint8_t pad1[0x1a8]; uint32_t instant_time_stamp_usec; uint8_t pad2[0x164];\n'
+        '  uint32_t cached_time_stamp, cached_associated_sleep_duration, cached_unassociated_sleep_duration;\n'
+        '  uint8_t pad3[0x40]; uint32_t cached_user_scan_count; uint8_t pad4[0x1a8]; uint32_t cached_time_stamp_usec; uint8_t pad5[0x4ac];\n'
+        '};\n'
+        'static_assert(sizeof(power_debug_info_data) == 0xa08 && __builtin_offsetof(power_debug_info_data, instant_user_scan_count) == 0x04c &&\n'
+        '              __builtin_offsetof(power_debug_info_data, instant_time_stamp_usec) == 0x1f8 && __builtin_offsetof(power_debug_info_data, cached_time_stamp) == 0x360 &&\n'
+        '              __builtin_offsetof(power_debug_info_data, cached_user_scan_count) == 0x3ac && __builtin_offsetof(power_debug_info_data, cached_time_stamp_usec) == 0x558, "power_debug_info layout");\n'
+        'struct btcoex_profile_req { uint32_t version; uint8_t payload[52]; };\n'
+        'static_assert(sizeof(btcoex_profile_req) == 0x38, "btcoex_profile layout");')
     text=replace(text,'  uint8_t data[128]; if (length > sizeof data - 16) length = sizeof data - 16;',
         '  uint8_t data[256]; if (length > sizeof data - 16) length = sizeof data - 16;')
     text=replace(text,'const struct nw_wifi_events gEvents = { on_scan_done, on_connect_done, on_link_lost, on_rx };',
         'const struct nw_wifi_events gEvents = { on_scan_done, on_connect_done, on_link_lost, on_rx, nullptr, nullptr, on_link_update };')
+    text=replace(text,'uint32_t gLogged[256 / 32];',
+        'uint32_t gLogged[512 / 32];')
     text=replace(text,'lck_mtx_t *gLock;',
         '''lck_mtx_t *gLock;
 static unsigned gStopping=1,gInFlight;
 static uint32_t gAuthUpper;
 static uint16_t gRsnIeLen;
 static uint8_t gRsnIe[257];
+static bool gIoctlParityEnabled = true;
+static uint32_t gDisplayState = 1u;
+static uint32_t gUserScanCount = 0u;
+static uint32_t gBtCoexProfileActive = 0u;
+static const uint16_t kEldenKnownFreqs[] = {
+  2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 2467, 2472,
+  5180, 5200, 5220, 5240, 5260, 5280, 5300, 5320,
+  5500, 5520, 5540, 5560, 5580, 5600, 5620, 5640, 5660, 5680, 5700, 5720,
+  5745, 5765, 5785, 5805, 5825, 5845
+};
 static const uint8_t *find_bss_ie(const uint8_t *ies, uint16_t len, uint8_t id, uint16_t *outLen) {
   for (uint16_t o = 0; o + 2u <= len;) {
     const uint16_t elen = static_cast<uint16_t>(2u + ies[o + 1]);
@@ -186,10 +228,17 @@ void on_link_update(const nw_wifi_status *st) {
     text=replace(text,'    if (nw_wifi_tx(frame, length)) log(6, "wifi-net: a frame was dropped (queue full)");\n    else {ifnet_stat_increment_out(gIf, 1, static_cast<uint32_t>(length), 0); sheng_wifi_wake();}',
         '    EldenWifiPktClass pcls = elden_wifi_classify_eth_frame(frame, length);\n    (void)elden_btcoex_arb_submit_tx(&gBtcoexArb, pcls, 0ULL);\n    bool fp_admitted = elden_wlan_fp_try_tx_passthrough(&gWlanFp, false);\n    if (nw_wifi_tx(frame, length)) { if (fp_admitted) elden_wlan_fp_on_tx_done(&gWlanFp, 1u); log(6, "wifi-net: a frame was dropped (queue full)"); }\n    else { ifnet_stat_increment_out(gIf, 1, static_cast<uint32_t>(length), 0); if (fp_admitted) elden_wlan_fp_on_tx_done(&gWlanFp, 1u); if (elden_wlan_fp_request_ifnet_start(&gWlanFp)) { sheng_wifi_wake(); elden_wlan_fp_complete_ifnet_start(&gWlanFp); } else { sheng_wifi_wake(); } }')
     text=replace(text,'ifnet_set_baudrate(ifp, 54000000ULL);',
-        '{ uint32_t pf = 0x3fu; PE_parse_boot_argn("elden-wifi-perf", &pf, sizeof pf); gRxBatchEnabled = (pf & (1u << 5)) != 0u; ifnet_set_baudrate(ifp, gRxBatchEnabled ? 866000000ULL : 54000000ULL); }')
+        '{ uint32_t pf = 0x3fu; PE_parse_boot_argn("elden-wifi-perf", &pf, sizeof pf); gRxBatchEnabled = (pf & (1u << 5)) != 0u;\n'
+        '  uint32_t ip = 1u; PE_parse_boot_argn("elden-wifi-ioctl-parity", &ip, sizeof ip); gIoctlParityEnabled = (ip != 0u);\n'
+        '  ifnet_set_baudrate(ifp, gRxBatchEnabled ? 866000000ULL : 54000000ULL); }')
     text=replace(text,'errno_t if_ioctl(ifnet_t, unsigned long cmd, void *data) {',
         '#ifndef SIOCDIFADDR\n#define SIOCDIFADDR 0x80206919ul\n#endif\n'
         'errno_t if_ioctl(ifnet_t, unsigned long cmd, void *data) {\n  NetCall call;if(!call.open)return ENETDOWN;\n  if(!data)return EINVAL;')
+    text=replace(text,
+        '    static unsigned shown; const int type = rq->req_type; const bool first = type >= 0 && type < 256 && !(gLogged[type / 32] & (1u << (type % 32)));\n'
+        '    if (type >= 0 && type < 256) gLogged[type / 32] |= 1u << (type % 32);',
+        '    static unsigned shown; const int type = rq->req_type; const bool first = type >= 0 && type < 512 && !(gLogged[type / 32] & (1u << (type % 32)));\n'
+        '    if (type >= 0 && type < 512) gLogged[type / 32] |= 1u << (type % 32);')
     text=replace(text,
         '    if (shown < 300 || first) { ++shown; log(6, "wifi-net: request %u: type %d %s len %u val %d -> %d (len %u val %d)", shown, type, cmd == SIOCSA80211 ? "set" : "get", len, val, e, rq->req_len, rq->req_val); }',
         '    static unsigned set_eop_shown; const bool log_set_eop = (cmd == SIOCSA80211 && e == EOPNOTSUPP && set_eop_shown < 32u);\n'
@@ -201,7 +250,7 @@ void on_link_update(const nw_wifi_status *st) {
     text=replace(text,'      uint8_t buf[0x80]; if (copy_in(rq, buf, sizeof buf)) return EFAULT;',
         '      uint8_t buf[0x80]; if(rq.req_len<20)return EINVAL; if (copy_in(rq, buf, sizeof buf)) return EFAULT;')
     text=replace(text,'      uint32_t ssidLength; memcpy(&ssidLength, buf + 16, 4); const uint8_t *ssid = buf + 20;',
-        '      uint32_t ssidLength; memcpy(&ssidLength, buf + 16, 4); const uint8_t *ssid = buf + 20;\n      if(ssidLength>32||rq.req_len<20+ssidLength)return EINVAL;')
+        '      uint32_t ssidLength; memcpy(&ssidLength, buf + 16, 4); const uint8_t *ssid = buf + 20;\n      if(ssidLength>32||rq.req_len<20+ssidLength)return EINVAL;\n      __atomic_add_fetch(&gUserScanCount, 1u, __ATOMIC_RELAXED);')
     text=replace(text,'      if (st.state >= NW_STA_AUTH && nw_wifi_bss_count() > 0) {\n        if (!gCachedScan) gCachedScan = thread_call_allocate(cached_scan_done, nullptr);\n        static unsigned answered; if (++answered <= 8 || answered % 64 == 0) log(6, "wifi-net: scan %u while joined: answered from the cache", answered);\n        gScanning = 1; gScanCursor = 0; gResultsShown = 24; uint64_t at; clock_interval_to_deadline(2000, kMillisecondScale, &at); thread_call_enter_delayed(gCachedScan, at); return 0; }',
         '      bool cache_fresh = false;\n'
         '      { nw_bss_info probe_b; const int bcnt = nw_wifi_bss_count(); for (int bi = 0; bi < bcnt; ++bi) { if (!nw_wifi_bss_get(bi, &probe_b) && probe_b.age_ms < 15000u) { cache_fresh = true; break; } } }\n'
@@ -234,6 +283,12 @@ void on_link_update(const nw_wifi_status *st) {
     text=replace(text,'      return r ? EINVAL : 0; }','      if(!r)sheng_wifi_wake();\n      return r ? EINVAL : 0; }')
     text=replace(text,'    case kDisassociate: case kDeauth: gUserJoin = true; log(6, "wifi-net: leave"); nw_wifi_disconnect(); post_link(false); return 0;',
         '    case kDisassociate: case kDeauth: gUserJoin = true; gAuthUpper = 0; gRsnIeLen = 0; elden_btcoex_arb_set_wifi_freq(0u); log(6, "wifi-net: leave"); nw_wifi_disconnect(); sheng_wifi_wake(); post_link(false); return 0;')
+    text=replace(text,'int apple80211(bool set, apple80211req &rq) {',
+        'static int set_u32(const apple80211req &rq, uint32_t *outVal) {\n'
+        '  if (rq.req_len >= 8u && rq.req_data) { uint32_t in[2] = {}; if (copy_in(rq, in, sizeof in)) return EFAULT; *outVal = in[1]; return 0; }\n'
+        '  if (rq.req_len >= 4u && rq.req_data) { uint32_t v = 0; if (copy_in(rq, &v, sizeof v)) return EFAULT; *outVal = v; return 0; }\n'
+        '  *outVal = static_cast<uint32_t>(rq.req_val); return 0;\n'
+        '}\nint apple80211(bool set, apple80211req &rq) {')
     text=replace(text,'    case kScanCacheClear: case kLocale: case kCountryCode: case kPowerSave: case kAuthType: case kCipherKey: return 0;',
         '    case kPowerSave: {\n'
         '      uint32_t ps_val = rq.req_val ? 1u : 0u;\n'
@@ -244,9 +299,86 @@ void on_link_update(const nw_wifi_status *st) {
         '      }\n'
         '      if (&elden_wifi_station_set_powersave != nullptr) { elden_wifi_station_set_powersave(ps_val ? 1 : 0); sheng_wifi_wake(); }\n'
         '      return 0; }\n'
+        '    case kHostApMode: {\n'
+        '      if (!gIoctlParityEnabled) return EOPNOTSUPP;\n'
+        '      uint32_t v = 0; const int ce = set_u32(rq, &v); if (ce) return ce;\n'
+        '      return v == 0u ? 0 : EOPNOTSUPP; }\n'
+        '    case kBtCoexFlags: {\n'
+        '      if (!gIoctlParityEnabled) return EOPNOTSUPP;\n'
+        '      uint32_t v = 0; const int ce = set_u32(rq, &v); if (ce) return ce;\n'
+        '      elden_btcoex_arb_set_bt_state(&gBtcoexArb, v, __atomic_load_n(&elden_wifi_bt_power, __ATOMIC_ACQUIRE));\n'
+        '      return 0; }\n'
+        '    case kBtPower: {\n'
+        '      if (!gIoctlParityEnabled) return EOPNOTSUPP;\n'
+        '      uint32_t v = 0; const int ce = set_u32(rq, &v); if (ce) return ce;\n'
+        '      elden_btcoex_arb_set_bt_state(&gBtcoexArb, __atomic_load_n(&elden_wifi_btcoex_flags, __ATOMIC_ACQUIRE), v ? 1u : 0u);\n'
+        '      return 0; }\n'
+        '    case kBtCoexProfile: {\n'
+        '      if (!gIoctlParityEnabled) return EOPNOTSUPP;\n'
+        '      if (rq.req_len != sizeof(btcoex_profile_req) || !rq.req_data) return EINVAL;\n'
+        '      btcoex_profile_req prof = {}; if (copy_in(rq, &prof, sizeof prof)) return EFAULT;\n'
+        '      return 0; }\n'
+        '    case kBtCoexProfileActive: {\n'
+        '      if (!gIoctlParityEnabled) return EOPNOTSUPP;\n'
+        '      uint32_t v = 0; const int ce = set_u32(rq, &v); if (ce) return ce;\n'
+        '      __atomic_store_n(&gBtCoexProfileActive, v, __ATOMIC_RELEASE); return 0; }\n'
+        '    case kDisplayState: {\n'
+        '      if (!gIoctlParityEnabled) return EOPNOTSUPP;\n'
+        '      uint32_t v = 0; const int ce = set_u32(rq, &v); if (ce) return ce;\n'
+        '      __atomic_store_n(&gDisplayState, v ? 1u : 0u, __ATOMIC_RELEASE); return 0; }\n'
+        '    case kSetProperty: {\n'
+        '      if (!gIoctlParityEnabled) return EOPNOTSUPP;\n'
+        '      if (rq.req_len < 8u || rq.req_len > 0x1008u || !rq.req_data) return EINVAL;\n'
+        '      uint32_t hdr[2] = {}; if (copy_in(rq, hdr, sizeof hdr)) return EFAULT;\n'
+        '      if (hdr[1] == 0u || hdr[1] > rq.req_len - 8u) return EINVAL;\n'
+        '      return 0; }\n'
+        '    case kDhcpRenewalData: case kMovingNetwork: {\n'
+        '      if (!gIoctlParityEnabled) return EOPNOTSUPP;\n'
+        '      if (rq.req_len != 1u || !rq.req_data) return EINVAL;\n'
+        '      uint8_t b = 0; return copy_in(rq, &b, 1u) ? EFAULT : 0; }\n'
+        '    case kMimoConfig: {\n'
+        '      if (!gIoctlParityEnabled) return EOPNOTSUPP;\n'
+        '      if (rq.req_len != 4u || !rq.req_data) return EINVAL;\n'
+        '      uint32_t m = 0; return copy_in(rq, &m, 4u) ? EFAULT : 0; }\n'
         '    case kClearPmksaCache: case kScanCacheClear: case kLocale: case kCountryCode: case kAuthType: case kCipherKey: return 0;')
     text=replace(text,'  case kPowerSave: return answer_value(rq, 0);',
-        '  case kPowerSave: return answer_value(rq, (&elden_wifi_station_get_powersave != nullptr && elden_wifi_station_get_powersave()) ? 1u : 0u);')
+        '  case kPowerSave: return answer_value(rq, (&elden_wifi_station_get_powersave != nullptr && elden_wifi_station_get_powersave()) ? 1u : 0u);\n'
+        '  case kProtMode: {\n'
+        '    if (!gIoctlParityEnabled) return EOPNOTSUPP;\n'
+        '    if (rq.req_len >= 12u && rq.req_data) { w[0] = 1u; w[1] = 1u; w[2] = 2346u; return copy_out(rq, w, 12u); }\n'
+        '    return answer_value(rq, 1u); }\n'
+        '  case kIntMit: return gIoctlParityEnabled ? answer_value(rq, 1u) : EOPNOTSUPP;\n'
+        '  case kBtCoexFlags: return gIoctlParityEnabled ? answer_value(rq, __atomic_load_n(&elden_wifi_btcoex_flags, __ATOMIC_ACQUIRE)) : EOPNOTSUPP;\n'
+        '  case kBtPower: return gIoctlParityEnabled ? answer_value(rq, __atomic_load_n(&elden_wifi_bt_power, __ATOMIC_ACQUIRE)) : EOPNOTSUPP;\n'
+        '  case kBtCoexProfileActive: return gIoctlParityEnabled ? answer_value(rq, __atomic_load_n(&gBtCoexProfileActive, __ATOMIC_ACQUIRE)) : EOPNOTSUPP;\n'
+        '  case kDisplayState: return gIoctlParityEnabled ? answer_value(rq, __atomic_load_n(&gDisplayState, __ATOMIC_ACQUIRE)) : EOPNOTSUPP;\n'
+        '  case kPowerDebugInfo: {\n'
+        '    if (!gIoctlParityEnabled) return EOPNOTSUPP;\n'
+        '    if (rq.req_len != sizeof(power_debug_info_data) || !rq.req_data) return EINVAL;\n'
+        '    power_debug_info_data *pdi = static_cast<power_debug_info_data *>(IOMallocData(sizeof(*pdi)));\n'
+        '    if (!pdi) return ENOMEM;\n'
+        '    memset(pdi, 0, sizeof(*pdi));\n'
+        '    uint64_t nowAbs = 0, nowNs = 0; clock_get_uptime(&nowAbs); absolutetime_to_nanoseconds(nowAbs, &nowNs);\n'
+        '    const uint32_t sec = static_cast<uint32_t>(nowNs / 1000000000ULL);\n'
+        '    const uint32_t usec = static_cast<uint32_t>((nowNs % 1000000000ULL) / 1000ULL);\n'
+        '    const uint32_t scans = __atomic_load_n(&gUserScanCount, __ATOMIC_RELAXED);\n'
+        '    pdi->instant_time_stamp = sec; pdi->instant_time_stamp_usec = usec; pdi->instant_user_scan_count = scans;\n'
+        '    pdi->cached_time_stamp = sec; pdi->cached_time_stamp_usec = usec; pdi->cached_user_scan_count = scans;\n'
+        '    const int ce = copy_out(rq, pdi, sizeof(*pdi)); IOFreeData(pdi, sizeof(*pdi)); return ce; }\n'
+        '  case kChannelsInfo: {\n'
+        '    if (!gIoctlParityEnabled) return EOPNOTSUPP;\n'
+        '    if (rq.req_len != sizeof(channels_info_data) || !rq.req_data) return EINVAL;\n'
+        '    channels_info_data *ci = static_cast<channels_info_data *>(IOMallocData(sizeof(*ci)));\n'
+        '    if (!ci) return ENOMEM;\n'
+        '    memset(ci, 0, sizeof(*ci)); ci->version = 1u; uint16_t cnt = 0;\n'
+        '    for (const uint16_t f : kEldenKnownFreqs) {\n'
+        '      if (cnt >= 400u) break;\n'
+        '      channel ch = {}; fill_channel(ch, f);\n'
+        '      const bool five = f >= 4900u; const bool dfs = f >= 5250u && f <= 5730u; const bool wide = five && ch.channel != 165u;\n'
+        '      ci->ch_num[cnt] = static_cast<uint8_t>(ch.channel); ci->dfs[cnt] = dfs ? 1u : 0u; ci->passive[cnt] = dfs ? 1u : 0u;\n'
+        '      ci->width_40mhz[cnt] = wide ? 1u : 0u; ci->width_80mhz[cnt] = wide ? 1u : 0u; ++cnt;\n'
+        '    }\n'
+        '    ci->count = cnt; const int ce = copy_out(rq, ci, sizeof(*ci)); IOFreeData(ci, sizeof(*ci)); return ce; }')
     text=replace(text,
         '  case kAuthType: w[0] = 1; w[1] = 1; w[2] = gKeyed ? 0x8 : 0; return copy_out(rq, w, 12);   // {version, lower: open system, upper: WPA2 personal or none}',
         '  case kAuthType: w[0] = 1; w[1] = 1; w[2] = gAuthUpper ? gAuthUpper : (gKeyed ? 0x8u : 0u); return copy_out(rq, w, 12);')
@@ -306,7 +438,7 @@ void on_link_update(const nw_wifi_status *st) {
     # Wave 39 (PR #16): expose full 2.4 GHz (ch 1-13) and 5 GHz (UNII-1/2/2e/3) channel table
     text=replace(text,
         'static const uint16_t known[] = { 2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 5180, 5200, 5220, 5240, 5745, 5765, 5785, 5805, 5825 };',
-        'static const uint16_t known[] = { 2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 2467, 2472, 5180, 5200, 5220, 5240, 5260, 5280, 5300, 5320, 5500, 5520, 5540, 5560, 5580, 5600, 5620, 5640, 5660, 5680, 5700, 5720, 5745, 5765, 5785, 5805, 5825, 5845 };')
+        'const uint16_t (&known)[sizeof(kEldenKnownFreqs) / sizeof(kEldenKnownFreqs[0])] = kEldenKnownFreqs;')
     start=text.index('      char text[200] = "?";');end=text.index('\n    }',start)
     text=text[:start]+'      (void)properties;log(6,"wifi-net: interface naming properties received");'+text[end:]
     # Avoid payload/identity/network-address logging. Counts remain useful.

@@ -56,6 +56,7 @@ struct EldenWifiPerfStats {
     uint32_t addba_rx,addba_resp_tx,delba_rx,max_ba_win;
     uint32_t tx_no_buf,tx_ring_full,tx_queue_full,rx_recycle_full,rx_multi;
     uint32_t rx_bytes,tx_bytes;
+    uint32_t rx_recycled,rx_link_desc,exc_entries,exc_links,rel_entries,refill_taken,refill_posted;
 };
 void elden_wifi_station_set_phy(uint32_t phy);
 void elden_wifi_station_phy_info(uint32_t *kind,uint32_t *mode,uint32_t *width_mhz,uint32_t *center_freq);

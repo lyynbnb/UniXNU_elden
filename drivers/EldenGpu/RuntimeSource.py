@@ -249,6 +249,19 @@ static bool ioAllowed(){unsigned state=__atomic_load_n(&runtimeState,__ATOMIC_AC
               '    const char *metalPluginName=useMetalV2?"NativeAdrenoMetalV2":"NativeAdrenoMetal";\n'
               '    service->setProperty("MetalPluginName",metalPluginName);\n'
               '    IOLog("ELDEN_METAL_SELECT plugin=%s mode=%s\\n",metalPluginName,useMetalV2?"v2":"legacy");')
+    s=once(s,'    service->setProperty("IOGLBundleName","AppleMetalOpenGLRenderer");',
+              '    uint32_t glBundleMode=0u;\n'
+              '    PE_parse_boot_argn("elden-gl-bundle",&glBundleMode,sizeof(glBundleMode));\n'
+              '    if(glBundleMode==1u) {\n'
+              '        service->setProperty("IOGLBundleName","AppleMetalOpenGLRenderer");\n'
+              '        service->setProperty("IOGLESBundleName","AppleMetalGLRenderer");\n'
+              '        IOLog("ELDEN_GL_BUNDLE mode=1 iogl=1 iogles=AppleMetalGLRenderer\\n");\n'
+              '    } else if(glBundleMode==2u) {\n'
+              '        IOLog("ELDEN_GL_BUNDLE mode=2 iogl=0 iogles=off\\n");\n'
+              '    } else {\n'
+              '        service->setProperty("IOGLBundleName","AppleMetalOpenGLRenderer");\n'
+              '        IOLog("ELDEN_GL_BUNDLE mode=0 iogl=1 iogles=default_off\\n");\n'
+              '    }')
     s=once(s,'    if(g.irq_ready && !g.faulted) {',
               '    const bool ifpcIdle=__atomic_load_n(&ifpcActive,__ATOMIC_ACQUIRE)!=0u && __atomic_load_n(&oobGpuRefCount,__ATOMIC_ACQUIRE)==0u && !g.submit.outstanding();\n'
               '    if(g.irq_ready && !g.faulted && !__atomic_load_n(&eldenGpuIrqActive,__ATOMIC_ACQUIRE) && !ifpcIdle) {')
