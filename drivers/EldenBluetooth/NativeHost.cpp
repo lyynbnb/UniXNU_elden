@@ -250,8 +250,9 @@ extern "C" void elden_bt_host_run(void){
         uint64_t now=now_ms(h);
         if(now>=report_at){
             report_at=now+60000;char b[192];
-            snprintf(b,sizeof(b),"\nELDEN_BT_HOST live client=%u ready=%u out=%u up=%u bad=%u pending=%u ibs=%u slp=%u wk=%u fail=%u\n",
+            snprintf(b,sizeof(b),"\nELDEN_BT_HOST live client=%u ready=%u out=%u up=%u bad=%u pending=%u acl=%u/%u sco=%u/%u ibs=%u slp=%u wk=%u fail=%u\n",
                 h->bridge.client,h->bridge.ready,h->bridge.packets_out,h->bridge.frames_up,h->bridge.frames_bad,h->bridge.pending,
+                h->bridge.acl_out,h->bridge.acl_in,h->bridge.sco_out,h->bridge.sco_in,
                 (unsigned)h->bridge.ibs.sleep_enabled,h->bridge.ibs.sleeps_sent,h->bridge.ibs.wakes_sent,h->bridge.ibs.failures);log(b);
         }
         unsigned sleep_ms=(unsigned)ms;

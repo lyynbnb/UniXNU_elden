@@ -392,6 +392,12 @@ static IOUserClient *ownerTaskClient(int gpuPid,uint32_t id,int *ownerPid){
 // The copy maps [alloc offset, +alloc size) of the surface's own memory descriptor into the kernel. Guarded: the id read back,
 // 420v/x420 two planes, sizes in bounds; any mismatch refuses (no guess).
 static OSObject *kernelSurfaceFor(uint32_t id,contract::Surface &v){
+#ifndef PIANO_VIDEO_VT_ALLOW_MAC273_RAW_OFFSETS
+  (void)id;(void)v;
+  static bool warned=false;
+  if(!warned){warned=true;IOLog("PianoVideoVT B3: kernelSurfaceFor refused (macOS 27.3 raw IOSurface offsets disabled on iPadOS 17.7)\n");}
+  return nullptr;
+#else
   IOService *root=surfaceRoot();if(!root)return nullptr;
   const uint8_t *r=reinterpret_cast<const uint8_t *>(root);OSObject *found=nullptr;
   IOLock *lock=*reinterpret_cast<IOLock *const *>(r+0x140);
@@ -418,6 +424,7 @@ static OSObject *kernelSurfaceFor(uint32_t id,contract::Surface &v){
     IOLog("PianoVideoVT B3: %s\n",line);diagRecord(line);
   }
   return found;
+#endif
 }
 bool lookupSurface(Session *s,uint32_t id,contract::Surface &v) {
   constexpr uint32_t bytes=0xc68;

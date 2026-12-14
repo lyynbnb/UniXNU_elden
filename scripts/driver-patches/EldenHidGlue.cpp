@@ -526,7 +526,13 @@ extern "C" void native_hid_live_checkpoint(IOService *device){
 extern "C" void native_hid_input_observed(unsigned event,int result){
     if(event>=8)return;
     unsigned n=__atomic_add_fetch(&events[event],1,__ATOMIC_RELAXED);
-    if(event!=3 || n==1){char line[128];snprintf(line,sizeof(line),"\nELDEN_HID event=%u result=%x count=%u\n",event,(unsigned)result,n);say(line);}
+    bool emit=(event!=3 && event!=6) || n==1;
+    if(event==6 && result!=0){
+        static unsigned touchErrs;
+        unsigned e=__atomic_add_fetch(&touchErrs,1u,__ATOMIC_RELAXED);
+        emit=(e<=16u || (e%256u)==0u);
+    }
+    if(emit){char line[128];snprintf(line,sizeof(line),"\nELDEN_HID event=%u result=%x count=%u\n",event,(unsigned)result,n);say(line);}
     if(event==5){
         __atomic_store_n(&pending,0,__ATOMIC_RELEASE);
         if(result==0 && elden_preview_after_input)elden_preview_after_input();
@@ -703,13 +709,17 @@ extern "C" int elden_touch_hid_publish(const struct elden_nvt_frame *frame){
         char line[120];snprintf(line,sizeof(line),"\nELDEN_TOUCH_HID missing-sink=%u generation=%u\n",missing,__atomic_load_n(&touchSinkGeneration,__ATOMIC_ACQUIRE));say(line);
         return -1010-(int)missing;
     }
+    // Cache elden-touch-id-base once outside the odd seqlock window (360Hz MOBA hot path).
+    static int cachedIdBase=-1;
+    int base=__atomic_load_n(&cachedIdBase,__ATOMIC_ACQUIRE);
+    if(base<0){
+        unsigned parsed=0;PE_parse_boot_argn("elden-touch-id-base",&parsed,sizeof(parsed));
+        base=(parsed==1u)?1:0;
+        __atomic_store_n(&cachedIdBase,base,__ATOMIC_RELEASE);
+    }
+    const unsigned idBase=(unsigned)base;
     object->retain();
     __atomic_add_fetch(&native_touch_seq,1u,__ATOMIC_ACQ_REL);
-    // Internal slots are zero-based; the original Novatek producer publishes
-    // the controller's one-based Contact Identifier. Keep this comparison
-    // optional until the actual event/UI path is measured on Elden.
-    unsigned idBase=0;PE_parse_boot_argn("elden-touch-id-base",&idBase,sizeof(idBase));
-    if(idBase>1)idBase=0;
     for(unsigned i=0;i<frame->count;++i){native_touch_ids[i]=frame->contacts[i].id+idBase;native_touch_xs[i]=frame->contacts[i].x;native_touch_ys[i]=frame->contacts[i].y;}
     native_touch_count=frame->count;__atomic_add_fetch(&native_touch_seq,1u,__ATOMIC_RELEASE);
     IOLockUnlock(sinkLock);

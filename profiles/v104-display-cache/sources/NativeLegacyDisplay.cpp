@@ -103,6 +103,11 @@ extern "C" bool native_adreno_surface_fence(uint64_t first_pa,uint64_t mid_pa,ui
 extern "C" void native_adreno_register_display_wake(void (*cb)(void *ctx),void *ctx) __attribute__((weak_import));
 extern "C" void native_adreno_arm_display_watch(uint32_t r0Target,uint32_t r1Target,uint32_t globalTarget,bool useSurface) __attribute__((weak_import));
 extern "C" void native_adreno_disarm_display_watch(void) __attribute__((weak_import));
+// Wave 52-S16 (T1-04, GopFramebuffer-official@f39d82b40c PR #15): lock-free ring fence fallback & GPU DCVS display-wait hint.
+extern "C" bool native_adreno_ring_done_lockfree(uint32_t ring_done[2],uint32_t *recovery_epoch) __attribute__((weak_import));
+extern "C" void elden_gpu_note_display_wait(void) __attribute__((weak_import));
+extern "C" void sheng_gpu_note_display_wait(void) __attribute__((weak_import));
+extern "C" {volatile uint64_t native_legacy_last_display_wait=0;}
 // Kernel-side Adreno 830 A2D 90-degree rotated present (EldenGpu); optional (non-zero -> CPU rotate fallback).
 extern "C" int elden_gpu_rotate_present(IOMemoryDescriptor *srcMemory,uint64_t srcAllocation,uint64_t srcStride,
     uint32_t srcWidth,uint32_t srcHeight,uint64_t dstPhysical,uint64_t dstBytes,uint64_t dstStride,
@@ -328,6 +333,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     bool gopLatch2Stage=true;
     bool gopSurfaceFence=true;
     bool gopFenceIrq=true;
+    // Wave 52-S16 (T1-04): opt-in lockless ring fence fallback + 8 ms IRQ safety timer + GPU DCVS wait hint
+    // (boot-arg elden-t104-lockless-fence=1; default 0u -> +0 B default boot-args, zero regression).
+    bool gopT104LocklessFence=false;
     bool gopAsyncPresent=true;
     bool gopVsyncPauseOnOff=true;
     bool vsyncPausedOff=false;
@@ -480,12 +488,16 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     uint64_t e1StartUs=0,e1SurfReadyUs=0,e1GlobalReadyUs=0;
     uint64_t fenceQueries=0,fenceHitR0=0,fenceHitR1=0,fenceHitNone=0,fenceHitFallback=0;
     uint64_t fenceEarlyVsGlobal=0,fenceWaits=0,fenceIrqWakes=0,fenceTimerFallbacks=0;
+    uint64_t fenceLocklessHits=0,fenceDcvsHints=0;
     uint64_t fenceWaitUsTotal=0,fenceSlowCount=0,fenceTimeoutForced=0;
     uint32_t fenceWaitUsMax=0;
     uint64_t fenceReportCount=0;
 
     static uint64_t nowUs() {
         uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);return ns/1000ull;
+    }
+    uint32_t irqSafetyTimeoutUs() const {
+        return gopT104LocklessFence ? 8000u : 2000u;
     }
     void logPllStats(const char *tag) {
         const uint32_t minUs=vsyncPeriodMinUs==0xffffffffu?0u:vsyncPeriodMinUs;
@@ -495,9 +507,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             latchCoarseSleeps,latchFinePolls,latchCoarseOvershoots,latchDirectRetires);
     }
     void logFenceStats(const char *tag) {
-        IOLog("\nELDEN_GOP_FENCE %s queries=%llu r0=%llu r1=%llu none=%llu fb=%llu early=%llu waits=%llu irq=%llu timer=%llu wait_total_us=%llu wait_max_us=%u slow=%llu forced=%llu\n",
+        IOLog("\nELDEN_GOP_FENCE %s queries=%llu r0=%llu r1=%llu none=%llu fb=%llu early=%llu waits=%llu irq=%llu timer=%llu lf=%llu dcvs=%llu wait_total_us=%llu wait_max_us=%u slow=%llu forced=%llu\n",
             tag,fenceQueries,fenceHitR0,fenceHitR1,fenceHitNone,fenceHitFallback,
             fenceEarlyVsGlobal,fenceWaits,fenceIrqWakes,fenceTimerFallbacks,
+            fenceLocklessHits,fenceDcvsHints,
             fenceWaitUsTotal,fenceWaitUsMax,fenceSlowCount,fenceTimeoutForced);
     }
     void logPacingStats(const char *tag) {
@@ -624,10 +637,12 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
                 dispPacer.refresh_hz,dispPacer.period_ns,dispPacer.max_phase_drift_ns,
                 ELDEN_FLIP_WDOG_FRAMES,ELDEN_DISP_RELBUF_SLOTS);
         }
-        IOLog("\nELDEN_GOP_PLL init pll=%u latch2=%u surf_fence=%u fence_irq=%u wake_sym=%u surf_sym=%u hz=%u interval_us=%llu\n",
+        IOLog("\nELDEN_GOP_PLL init pll=%u latch2=%u surf_fence=%u fence_irq=%u t104=%u irq_us=%u wake_sym=%u surf_sym=%u lf_sym=%u hz=%u interval_us=%llu\n",
             gopVsyncPll?1u:0u,gopLatch2Stage?1u:0u,gopSurfaceFence?1u:0u,gopFenceIrq?1u:0u,
+            gopT104LocklessFence?1u:0u,irqSafetyTimeoutUs(),
             (&native_adreno_register_display_wake!=nullptr)?1u:0u,
             (&native_adreno_surface_fence!=nullptr)?1u:0u,
+            (&native_adreno_ring_done_lockfree!=nullptr)?1u:0u,
             hz,intervalNs/1000ull);
         // A client may already have registered: arm under the gate, like the registration does.
         loop->runAction([](OSObject *owner,void *,void *,void *,void *)->IOReturn {
@@ -763,7 +778,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
                     if(gopFenceIrq && fenceWakeSource && &native_adreno_arm_display_watch) {
                         fenceWatchArmed=true;
                         native_adreno_arm_display_watch(0,0,presentFence,false);
-                        fenceTimer->setTimeoutUS(2000);
+                        fenceTimer->setTimeoutUS(irqSafetyTimeoutUs());
                     } else {
                         fenceTimer->setTimeoutUS(250);
                     }
@@ -924,6 +939,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         uint32_t submitted=0,retired=0,detail[3]={0,0,4};
         NativeAdrenoSurfaceFenceInfo sfi={};
         bool known=false;
+        bool lockFreeOnly=false;
         uint64_t firstPa=0,midPa=0,lastPa=0;
         if(gopSurfaceFence && &native_adreno_surface_fence && memory && allocation>=4096) {
             IOByteCount segLen=0;
@@ -939,6 +955,18 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             known=native_adreno_surface_fence(firstPa,midPa,lastPa,&sfi);
             submitted=sfi.global_submitted;retired=sfi.global_retired;
             detail[0]=sfi.ring_done[0];detail[1]=sfi.ring_done[1];detail[2]=sfi.detail_state;
+            if(gopT104LocklessFence && !known && sfi.detail_state==1 && fenceCaptured && gopSurfaceFence &&
+               e1HaveSurf && !(e1Flags&((1u<<0)|(1u<<4))) && &native_adreno_ring_done_lockfree!=nullptr) {
+                uint32_t lfDone[2]={0,0},lfEpoch=0;
+                if(native_adreno_ring_done_lockfree(lfDone,&lfEpoch) && lfEpoch==e1SurfEpoch) {
+                    sfi.ring_done[0]=lfDone[0];sfi.ring_done[1]=lfDone[1];
+                    sfi.recovery_epoch=lfEpoch;
+                    detail[0]=lfDone[0];detail[1]=lfDone[1];detail[2]=2;
+                    known=true;
+                    lockFreeOnly=true;
+                    ++fenceLocklessHits;
+                }
+            }
         } else {
             known=&native_adreno_fences_detail?native_adreno_fences_detail(&submitted,&retired,detail):
                 (&native_adreno_fences && native_adreno_fences(&submitted,&retired));
@@ -960,7 +988,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
                 }
             }
         }
-        const bool globalDone=known && fenceCaptured && int32_t(retired-fenceTarget)>=0;
+        const bool globalDone=!lockFreeOnly && known && fenceCaptured && int32_t(retired-fenceTarget)>=0;
         bool surfDone=globalDone;
         if(useE1Query && known && e1HaveSurf) {
             if(sfi.recovery_epoch!=e1SurfEpoch) {
@@ -986,14 +1014,20 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         PE_parse_boot_argn("elden-fence-strict",&strictFence,sizeof(strictFence));
         bool ready=(gopSurfaceFence && e1HaveSurf)?surfDone:globalDone;
         if(strictFence && gopSurfaceFence && e1HaveSurf && ready && !globalDone) {
-            static volatile uint64_t strictCatches=0ull;
-            const uint64_t sc=__atomic_add_fetch(&strictCatches,1ull,__ATOMIC_RELAXED);
-            if(sc==1ull || sc==8ull || sc==64ull || (sc&511ull)==0ull) {
-                IOLog("\nELDEN_DISPLAY strict_fence_catch=%llu flags=0x%x surf_r0=%u global=%u done=%u\n",
-                    (unsigned long long)sc,(unsigned)e1Flags,e1SurfTarget[0],fenceTarget,retired);
+            if(lockFreeOnly) {
+                // Lock-free ring poll does not carry global_retired; keep surface-fence flags intact
+                // and defer completion until the next uncontended poll (or elden-fence-strict=0).
+                ready=false;
+            } else {
+                static volatile uint64_t strictCatches=0ull;
+                const uint64_t sc=__atomic_add_fetch(&strictCatches,1ull,__ATOMIC_RELAXED);
+                if(sc==1ull || sc==8ull || sc==64ull || (sc&511ull)==0ull) {
+                    IOLog("\nELDEN_DISPLAY strict_fence_catch=%llu flags=0x%x surf_r0=%u global=%u done=%u\n",
+                        (unsigned long long)sc,(unsigned)e1Flags,e1SurfTarget[0],fenceTarget,retired);
+                }
+                e1Flags|=(1u<<0);
+                ready=false;
             }
-            e1Flags|=(1u<<0);
-            ready=false;
         }
         if(!ready && fenceSince) {
             uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&ns);
@@ -1019,7 +1053,20 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             }
             return true;
         }
-        if(!fenceSince){fenceSince=mach_absolute_time();++fenceWaits;}
+        if(!fenceSince) {
+            fenceSince=mach_absolute_time();
+            ++fenceWaits;
+            if(gopT104LocklessFence) {
+                __atomic_store_n(&native_legacy_last_display_wait,fenceSince,__ATOMIC_RELAXED);
+                if(&elden_gpu_note_display_wait) {
+                    elden_gpu_note_display_wait();
+                    ++fenceDcvsHints;
+                } else if(&sheng_gpu_note_display_wait) {
+                    sheng_gpu_note_display_wait();
+                    ++fenceDcvsHints;
+                }
+            }
+        }
         uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&ns);
         if(ns>=250000000ull && !fenceSlow){++fenceSlowCount;fenceSlow=true;}
         if(fenceTimer) {
@@ -1028,7 +1075,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
                 const bool useSurf=gopSurfaceFence && e1HaveSurf && (e1Flags&6u) && !(e1Flags&((1u<<0)|(1u<<4)));
                 fenceWatchArmed=true;
                 native_adreno_arm_display_watch(e1SurfTarget[0],e1SurfTarget[1],fenceTarget,useSurf);
-                fenceTimer->setTimeoutUS(2000);
+                fenceTimer->setTimeoutUS(irqSafetyTimeoutUs());
             } else {
                 fenceTimer->setTimeoutUS(200);
             }
@@ -1075,6 +1122,8 @@ public:
         gopSurfaceFence=(sfMode!=0);
         unsigned irqMode=1;PE_parse_boot_argn("gop-fence-irq",&irqMode,sizeof(irqMode));
         gopFenceIrq=(irqMode!=0);
+        unsigned t104Mode=0;PE_parse_boot_argn("elden-t104-lockless-fence",&t104Mode,sizeof(t104Mode));
+        gopT104LocklessFence=(t104Mode!=0);
         unsigned asyncPresent=1;PE_parse_boot_argn("gop-async-present",&asyncPresent,sizeof(asyncPresent));
         gopAsyncPresent=(asyncPresent!=0);
         unsigned vsyncPause=1;PE_parse_boot_argn("elden-vsync-pause",&vsyncPause,sizeof(vsyncPause));
@@ -1351,7 +1400,7 @@ public:
                             if(gopFenceIrq && fenceWakeSource && &native_adreno_arm_display_watch) {
                                 fenceWatchArmed=true;
                                 native_adreno_arm_display_watch(0,0,presentDrainFence,false);
-                                fenceTimer->setTimeoutUS(2000);
+                                fenceTimer->setTimeoutUS(irqSafetyTimeoutUs());
                             } else {
                                 fenceTimer->setTimeoutUS(250);
                             }
@@ -1394,7 +1443,7 @@ public:
                         if(outDrainFence!=0 && gopFenceIrq && fenceWakeSource && &native_adreno_arm_display_watch) {
                             fenceWatchArmed=true;
                             native_adreno_arm_display_watch(0,0,outDrainFence,false);
-                            fenceTimer->setTimeoutUS(2000);
+                            fenceTimer->setTimeoutUS(irqSafetyTimeoutUs());
                         } else {
                             fenceTimer->setTimeoutUS(250);
                         }
@@ -1425,7 +1474,7 @@ public:
                     if(gopFenceIrq && fenceWakeSource && &native_adreno_arm_display_watch) {
                         fenceWatchArmed=true;
                         native_adreno_arm_display_watch(0,0,outFence,false);
-                        fenceTimer->setTimeoutUS(2000);
+                        fenceTimer->setTimeoutUS(irqSafetyTimeoutUs());
                     } else {
                         fenceTimer->setTimeoutUS(250);
                     }

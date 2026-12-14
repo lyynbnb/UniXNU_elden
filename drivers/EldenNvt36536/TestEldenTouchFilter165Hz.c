@@ -77,6 +77,14 @@ int main(void) {
     CHECK(elden_touch_filter_sweep_ghosts(&f, 200000ULL + ELDEN_TOUCH_GHOST_TIMEOUT_US) == 2U);
     CHECK(!f.slots[2].active && !f.slots[3].active && f.ghost_purges == 2U);
 
+    /* MOBA held-joystick survival: stationary contact with live samples > 10s must NOT be purged */
+    CHECK(elden_touch_filter_step(&f, 4U, true, 300, 1500, 1000000ULL, &out));
+    for (uint64_t ht = 2000000ULL; ht <= 13000000ULL; ht += 1000000ULL) {
+        CHECK(elden_touch_filter_step(&f, 4U, true, 300, 1500, ht, &out));
+    }
+    CHECK(elden_touch_filter_sweep_ghosts(&f, 13000000ULL + 500000ULL) == 0U && f.slots[4].active);
+    CHECK(elden_touch_filter_sweep_ghosts(&f, 13000000ULL + ELDEN_TOUCH_GHOST_TIMEOUT_US) == 1U && !f.slots[4].active);
+
     /* Wave 31c-Prep: 320 Hz (3125 us) stream + dt underflow/gap telemetry + 165 Hz phase budget */
     elden_touch_filter_init(&f);
     uint64_t t = 1000000ULL;

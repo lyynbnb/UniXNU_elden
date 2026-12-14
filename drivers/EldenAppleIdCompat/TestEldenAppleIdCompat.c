@@ -8,6 +8,8 @@
  */
 #include "EldenCompatInject.h"
 #include "EldenAksCompat.h"
+#include "EldenInstallPolicyCore.h"
+#include "../EldenDataCapacity/EldenEphemeralTmpPolicy.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -146,10 +148,49 @@ static void test_aks_21h461_selectors_and_dmca_device_key(void) {
     CHECK(elden_aks_derive_sm8750_device_key(NULL, 8U, key1) != 0);
 }
 
+static void test_switch_install_policy_and_tmpfs_harvest(void) {
+    /* /usr/libexec/installd is OFF by default (+0 B boot-args), ON only with elden-install-policy=1 */
+    CHECK(elden_compat_library_for_path("/usr/libexec/installd", false, false, false) == NULL);
+    CHECK(elden_compat_library_for_path_v2("/usr/libexec/installd", false, false, false, false) == NULL);
+    CHECK(elden_compat_library_for_path_v2("/usr/libexec/installd", true, false, false, true) == NULL);
+    const char *inst_lib = elden_compat_library_for_path_v2("/usr/libexec/installd", false, false, false, true);
+    CHECK(inst_lib != NULL && strcmp(inst_lib, ELDEN_COMPAT_INSTALL_POLICY_LIB) == 0);
+
+    /* CS_CodeDirectory v0x20400 4K ad-hoc layout math */
+    EldenAdHocCdLayout lay = elden_adhoc_cd_compute_layout(8192ULL, 16U, 5U);
+    CHECK(lay.valid == 1U && lay.code_slots == 2U && lay.special_slots == 5U);
+    CHECK(lay.superblob_length == 20U + lay.cd_length);
+    CHECK(elden_adhoc_macho_needs_4k_resign(true, 12U, 2U) == false);
+    CHECK(elden_adhoc_macho_needs_4k_resign(true, 14U, 2U) == true);
+    CHECK(elden_adhoc_macho_needs_4k_resign(false, 12U, 2U) == true);
+
+    /* 21H461 IPA admission gate */
+    CHECK(elden_install_ipa_admit_21h461(15U, 0U, 0U, true, true, false, false) == true);
+    CHECK(elden_install_ipa_admit_21h461(15U, 0U, 1U, true, true, false, true) == false);
+    CHECK(elden_install_ipa_admit_21h461(18U, 0U, 0U, true, true, false, true) == false);
+    CHECK(elden_install_ipa_admit_21h461(15U, 0U, 0U, true, false, true, false) == false);
+    CHECK(elden_install_ipa_admit_21h461(15U, 0U, 0U, true, false, true, true) == true);
+
+    /* 55a892aac3: /private/var/tmp stays on APFS Data by default + f_uuid v4 formatting */
+    CHECK(elden_ephemeral_tmp_should_mount(0U, 0U) == false);
+    CHECK(elden_ephemeral_tmp_should_mount(1U, 1U) == false);
+    CHECK(elden_ephemeral_tmp_should_mount(1U, 0U) == true);
+    CHECK(elden_ephemeral_tmp_clamp_bytes(0U, false) == (32ULL << 20));
+    CHECK(elden_ephemeral_tmp_clamp_bytes(1U, true) == (4ULL << 20));
+    CHECK(elden_ephemeral_tmp_clamp_bytes(512U, true) == (64ULL << 20));
+    const uint8_t seed[16] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+    const uint8_t zeros[16] = {0};
+    uint8_t out_uuid[16] = {0};
+    CHECK(elden_ephemeral_tmp_fill_vol_uuid(zeros, out_uuid) == false);
+    CHECK(elden_ephemeral_tmp_fill_vol_uuid(seed, out_uuid) == true);
+    CHECK((out_uuid[6] & 0xF0U) == 0x40U && (out_uuid[8] & 0xC0U) == 0x80U);
+}
+
 int main(void) {
     test_compat_inject_whitelist_and_killswitches();
     test_amfi_syscall90_and_fencrypted_strip();
     test_aks_21h461_selectors_and_dmca_device_key();
-    printf("AppleID/Activation/AKS/CompatInject host tests: %u checks passed (0 failures)\n", g_checks);
+    test_switch_install_policy_and_tmpfs_harvest();
+    printf("AppleID/Activation/AKS/CompatInject/InstallPolicy host tests: %u checks passed (0 failures)\n", g_checks);
     return 0;
 }

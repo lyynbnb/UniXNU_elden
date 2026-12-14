@@ -32,7 +32,8 @@ elden_compat_resolve_target_library(struct image_params *imgp, bool is_third_par
     }
     const bool loc_off = elden_compat_boot_flag_disabled("elden-no-location-fix");
     const bool aid_off = elden_compat_boot_flag_disabled("elden-no-appleid-fix");
-    if (loc_off && aid_off) {
+    const bool inst_on = elden_compat_boot_flag_disabled(ELDEN_COMPAT_INSTALL_POLICY_ARG);
+    if (loc_off && aid_off && !inst_on) {
         return NULL;
     }
 
@@ -54,7 +55,8 @@ elden_compat_resolve_target_library(struct image_params *imgp, bool is_third_par
         }
     }
 
-    const char *lib = elden_compat_library_for_path(path, is_third_party_app, loc_off, aid_off);
+    const char *lib = elden_compat_library_for_path_v2(path, is_third_party_app,
+                                                       loc_off, aid_off, inst_on);
     if (vnbuf != NULL) {
         kfree_data(vnbuf, MAXPATHLEN);
     }
