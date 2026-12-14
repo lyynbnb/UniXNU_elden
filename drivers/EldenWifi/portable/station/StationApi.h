@@ -51,8 +51,16 @@ int elden_wifi_station_get_powersave(void);
 void elden_wifi_station_set_screen_off(int screen_off);
 void elden_wifi_station_set_deep_dtim(uint32_t dtim_val);
 int elden_wifi_station_is_idle(void);
+struct EldenWifiPerfStats {
+    uint32_t perf_flags;
+    uint32_t addba_rx,addba_resp_tx,delba_rx,max_ba_win;
+    uint32_t tx_no_buf,tx_ring_full,tx_queue_full,rx_recycle_full,rx_multi;
+    uint32_t rx_bytes,tx_bytes;
+};
 void elden_wifi_station_set_phy(uint32_t phy);
 void elden_wifi_station_phy_info(uint32_t *kind,uint32_t *mode,uint32_t *width_mhz,uint32_t *center_freq);
+void elden_wifi_station_set_perf_flags(uint32_t flags);
+void elden_wifi_station_perf_counters(struct EldenWifiPerfStats *out);
 #ifdef __cplusplus
 }
 #endif

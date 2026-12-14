@@ -14,14 +14,15 @@ int elden_wifi_dma_tables_audit(EldenWifiDmaTables *t,EldenWifiSmmu4KTableAuditR
     EldenWifiSmmu4KAuditRegion region={&t->range,1,EldenWifiTablePages,EldenWifiTablePages*512,t->visited,sizeof(t->visited)};
     return error(EldenWifiSmmu4KAuditTables(&t->io,&t->config,&t->result,&region,t->result.root_physical,out));
 }
-int elden_wifi_dma_tables_build(EldenWifiDmaTables *t,uint32_t id0,uint32_t id2,
-    uint64_t data_pa,uint64_t table_pa,uint64_t *mapping,size_t bytes){
+int elden_wifi_dma_tables_build_attr(EldenWifiDmaTables *t,uint32_t id0,uint32_t id2,
+    uint64_t data_pa,uint64_t table_pa,uint64_t *mapping,size_t bytes,unsigned smmu_attr_index){
     if(!t||t->attempted||!mapping||((uintptr_t)mapping&4095)||!data_pa||!table_pa||
-       (data_pa&0x1fffff)||(table_pa&4095)||!bytes||bytes>EldenWifiDmaBytes||(bytes&0x1fffff))return -22;
+       (data_pa&0x1fffff)||(table_pa&4095)||!bytes||bytes>EldenWifiDmaBytes||(bytes&0x1fffff)||
+       smmu_attr_index>1u)return -22;
     t->attempted=1;t->id0=id0;t->id2=id2;
     unsigned output=elden_wifi_dma_output_bits(id0,id2);if(!output)return -95;
     t->config=(EldenWifiSmmu4KConfig){32,output,table_pa,bytes/4096};
-    t->range=(EldenWifiSmmu4KRange){EldenWifiDmaIova,data_pa,bytes,EldenWifiSmmu4KRead|EldenWifiSmmu4KWrite,0,3};
+    t->range=(EldenWifiSmmu4KRange){EldenWifiDmaIova,data_pa,bytes,EldenWifiSmmu4KRead|EldenWifiSmmu4KWrite,(uint8_t)smmu_attr_index,3};
     int rc=error(EldenWifiSmmu4KBuild(&t->config,&t->range,1,mapping,EldenWifiTablePages,&t->result));if(rc)return rc;
     if(t->result.table_pages!=2+bytes/(2u<<20)||t->result.leaf_pages!=bytes/4096)return -71;
     t->memory.count=1;t->memory.pools[0]=(EldenWifiSmmu4KTableMapping){mapping,table_pa,EldenWifiTablePages};
@@ -29,6 +30,10 @@ int elden_wifi_dma_tables_build(EldenWifiDmaTables *t,uint32_t id0,uint32_t id2,
     EldenWifiSmmu4KTableAuditResult audit={0};rc=elden_wifi_dma_tables_audit(t,&audit);
     if(!rc&&audit.complete)t->ready=1;
     return rc?rc:t->ready?0:-71;
+}
+int elden_wifi_dma_tables_build(EldenWifiDmaTables *t,uint32_t id0,uint32_t id2,
+    uint64_t data_pa,uint64_t table_pa,uint64_t *mapping,size_t bytes){
+    return elden_wifi_dma_tables_build_attr(t,id0,id2,data_pa,table_pa,mapping,bytes,0u);
 }
 int elden_wifi_dma_context_image(EldenWifiDmaTables *t,unsigned asid,EldenWifiSmmu4KContextImage *out){
     if(!t||!t->ready||!out||!asid||asid>255)return -22;

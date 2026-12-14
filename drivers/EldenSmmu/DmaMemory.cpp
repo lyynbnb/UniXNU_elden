@@ -3,6 +3,7 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include <kern/task.h>
+#include <pexpert/pexpert.h>
 #include <string.h>
 
 namespace {
@@ -75,18 +76,30 @@ int EldenWifiDmaMemory::initialize(uint32_t id0,uint32_t id2){
     report_.stage=7;int rc=verify(data_memory_,0,cached,base,DataAllocation,0xff);if(rc)return rc;
     report_.stage=8;
     rc=verify(table_memory_,0,table_cpu_,table_pa_,TableAllocation,0xff);if(rc)return rc;
-    /* The cached data mapping is used only here, before its NC alias exists. */
+    /* SM8750 PCIe0 FDT has dma-coherent, but [H12c] showed 6.93 Mbps under unconditional WB-IS.
+     * Default wifi-dma-wb=0 keeps verified WC (CPU 0x44 / SMMU AttrIndx=0) for zero regression;
+     * wifi-dma-wb=1 opts into hardware IO-coherent WB-IS (CPU 0xff / SMMU AttrIndx=1, Shared.c:157). */
+    unsigned wifi_dma_wb=0u;
+    PE_parse_boot_argn("wifi-dma-wb",&wifi_dma_wb,sizeof(wifi_dma_wb));
+    const unsigned smmu_attr_idx=(wifi_dma_wb==1u)?1u:0u;
+    const unsigned cpu_attr=smmu_attr_idx?0xffu:0x44u;
     report_.stage=9;
     memset(cached,0,DataAllocation);clean(cached,DataAllocation,line_);
     report_.stage=10;
-    data_map_=data_memory_->createMappingInTask(kernel_task,0,kIOMapAnywhere|kIOMapWriteCombineCache);
-    if(!data_map_||!data_map_->getVirtualAddress())return -12;
-    uintptr_t mapped=data_map_->getVirtualAddress();if(mapped>UINTPTR_MAX-shift)return -71;
-    data_=reinterpret_cast<uint8_t *>(mapped+shift);
+    if(smmu_attr_idx){
+        data_=cached+shift;
+    }else{
+        data_map_=data_memory_->createMappingInTask(kernel_task,0,kIOMapAnywhere|kIOMapWriteCombineCache);
+        if(!data_map_||!data_map_->getVirtualAddress())return -12;
+        uintptr_t mapped=data_map_->getVirtualAddress();if(mapped>UINTPTR_MAX-shift)return -71;
+        data_=reinterpret_cast<uint8_t *>(mapped+shift);
+    }
     report_.stage=11;
-    rc=verify(data_memory_,shift,data_,data_pa_,EldenWifiDmaBytes,0x44);if(rc)return rc;
+    rc=verify(data_memory_,shift,data_,data_pa_,EldenWifiDmaBytes,cpu_attr);if(rc)return rc;
     report_.stage=12;
-    rc=elden_wifi_dma_tables_build(&tables_,id0,id2,data_pa_,table_pa_,reinterpret_cast<uint64_t *>(table_cpu_),EldenWifiDmaBytes);
+    rc=elden_wifi_dma_tables_build_attr(&tables_,id0,id2,data_pa_,table_pa_,reinterpret_cast<uint64_t *>(table_cpu_),EldenWifiDmaBytes,smmu_attr_idx);
+    IOLog("ELDEN_WIFI_DMA_COHERENCY mode=%s cpu_attr=0x%02x smmu_attr_idx=%u rc=%d\n",
+          smmu_attr_idx?"wb-is":"wc-nc",cpu_attr,smmu_attr_idx,rc);
     if(rc)return rc;
     report_.stage=13;
     return publishTables();

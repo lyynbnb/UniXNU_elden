@@ -154,6 +154,14 @@ uint32_t elden_wifi_coex_tx_duty_pct(EldenCoexMode mode, bool bt_audio_active) {
 }
 
 /* ---- AG-28 ---- */
+volatile uint32_t elden_wifi_active_2g_freq_mhz = 0U;
+volatile uint32_t elden_wifi_coex_eapol_active  = 0U;
+
+void elden_btcoex_arb_set_wifi_freq(uint32_t freq_mhz) {
+    const uint32_t f2g = (freq_mhz >= 2412U && freq_mhz <= 2472U) ? freq_mhz : 0U;
+    __atomic_store_n(&elden_wifi_active_2g_freq_mhz, f2g, __ATOMIC_RELEASE);
+}
+
 void elden_btcoex_arb_init(EldenWifiBtcoexArb *a, uint64_t now_us) {
     if (a == NULL) return;
     a->handshake_active     = false;
@@ -164,6 +172,7 @@ void elden_btcoex_arb_init(EldenWifiBtcoexArb *a, uint64_t now_us) {
     a->eapol_completed      = 0U;
     a->wbm_stall_recoveries = 0U;
     a->drained_on_stall     = 0U;
+    __atomic_store_n(&elden_wifi_coex_eapol_active, 0U, __ATOMIC_RELEASE);
 }
 
 bool elden_btcoex_arb_submit_tx(EldenWifiBtcoexArb *a, EldenWifiPktClass cls, uint64_t now_us) {
@@ -171,6 +180,7 @@ bool elden_btcoex_arb_submit_tx(EldenWifiBtcoexArb *a, EldenWifiPktClass cls, ui
     if (cls == EldenWifiPktEapol || cls == EldenWifiPktDhcp) {
         a->handshake_active  = true;
         a->ble_scan_duty_pct = 10U;
+        __atomic_store_n(&elden_wifi_coex_eapol_active, 1U, __ATOMIC_RELEASE);
     }
     if (a->inflight_tx == 0U) {
         a->last_wbm_reclaim_us = now_us;
@@ -187,6 +197,7 @@ void elden_btcoex_arb_on_wbm_reclaim(EldenWifiBtcoexArb *a, uint32_t count, bool
         a->eapol_completed++;
         a->handshake_active  = false;
         a->ble_scan_duty_pct = 100U;
+        __atomic_store_n(&elden_wifi_coex_eapol_active, 0U, __ATOMIC_RELEASE);
     }
 }
 
@@ -202,6 +213,7 @@ bool elden_btcoex_arb_check_wbm_stall(EldenWifiBtcoexArb *a, uint64_t now_us) {
     a->ble_scan_duty_pct = 100U;
     a->wbm_stall_recoveries++;
     a->last_wbm_reclaim_us = now_us;
+    __atomic_store_n(&elden_wifi_coex_eapol_active, 0U, __ATOMIC_RELEASE);
     return true;
 }
 

@@ -36,6 +36,7 @@ extern "C" {
 #include "EldenDpuDarkVfp.h"
 #include "EldenDpuPanelSleep.h"
 #include "EldenDpuMm0Vote.h"
+#include "EldenDpuRefresh165.h"
 extern "C" __attribute__((noreturn)) void native_legacy_backend_guard(unsigned,void *,void *);
 extern "C" IOService *native_legacy_display_allocate(void);
 extern "C" bool native_legacy_gop_mapping_observed(IOService *,IOMemoryMap *,uint32_t,uint32_t);
@@ -595,6 +596,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     }
     void startVsync() {
         unsigned hz=0;PE_parse_boot_argn("sheng-vsync",&hz,sizeof(hz));
+        hz=elden_dpu_refresh165::effectiveVsyncHz(hz);
         if(!hz || hz>240 || !primary || !bootMapping || vsyncTimer)return;
         IOWorkLoop *loop=getWorkLoop();
         if(!loop)return;
@@ -866,8 +868,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         elden_dpu_direct::startIfEnabled();
         elden_dpu_dark_vfp::initIfEnabled();
         elden_dpu_mm0::initIfEnabled();
+        elden_dpu_refresh165::initIfEnabled();
     }
     void stopPllAndFence() {
+        elden_dpu_refresh165::shutdown();
         elden_dpu_mm0::shutdown();
         elden_dpu_dark_vfp::shutdown();
         elden_dpu_flip::stopIfRunning();
@@ -962,7 +966,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             if(sfi.recovery_epoch!=e1SurfEpoch) {
                 e1Flags|=(1u<<4);
                 surfDone=globalDone;
-            } else if(e1Flags&1u) {
+            } else if((e1Flags&1u) || !(e1Flags&6u)) {
+                // [H11] If surfaceFenceProgress matched neither ring (none, flags&6==0), fall back to
+                // globalDone so an in-flight GPU/rotation blit whose PA was missed never scans out early.
                 surfDone=globalDone;
             } else {
                 const bool r0=(e1SurfTarget[0]==0) || (int32_t(sfi.ring_done[0]-e1SurfTarget[0])>=0);
@@ -973,7 +979,22 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             if(surfDone && !e1SurfReadyUs)e1SurfReadyUs=now;
             if(globalDone && !e1GlobalReadyUs)e1GlobalReadyUs=now;
         }
+        // Wave 52-S9 (P0-2): Close OPT-E1 single-ring (r0) partial-match race where an earlier
+        // Ring-0 job matched firstPa/midPa/lastPa while a later W51S15-ROT flush job on Ring 0
+        // (fenceTarget > e1SurfTarget[0]) is still in-flight. Rollback fuse: elden-fence-strict=0.
+        unsigned strictFence=1u;
+        PE_parse_boot_argn("elden-fence-strict",&strictFence,sizeof(strictFence));
         bool ready=(gopSurfaceFence && e1HaveSurf)?surfDone:globalDone;
+        if(strictFence && gopSurfaceFence && e1HaveSurf && ready && !globalDone) {
+            static volatile uint64_t strictCatches=0ull;
+            const uint64_t sc=__atomic_add_fetch(&strictCatches,1ull,__ATOMIC_RELAXED);
+            if(sc==1ull || sc==8ull || sc==64ull || (sc&511ull)==0ull) {
+                IOLog("\nELDEN_DISPLAY strict_fence_catch=%llu flags=0x%x surf_r0=%u global=%u done=%u\n",
+                    (unsigned long long)sc,(unsigned)e1Flags,e1SurfTarget[0],fenceTarget,retired);
+            }
+            e1Flags|=(1u<<0);
+            ready=false;
+        }
         if(!ready && fenceSince) {
             uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&ns);
             if(ns>=500000000ull){++fenceTimeoutForced;ready=true;}
@@ -991,7 +1012,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             fenceFor=nullptr;
             ++fenceReportCount;
             if(fenceReportCount==1 || fenceReportCount==4 || fenceReportCount==8 ||
-               fenceReportCount==16 || fenceReportCount==32 || fenceReportCount==64) {
+               fenceReportCount==16 || fenceReportCount==32 || fenceReportCount==64 ||
+               fenceReportCount==256 || fenceReportCount==1024 || fenceReportCount==4096) {
                 logFenceStats("frame");
                 logPllStats("frame");
             }
@@ -1003,7 +1025,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         if(fenceTimer) {
             const bool useIrq=gopFenceIrq && known && fenceCaptured && fenceWakeSource && &native_adreno_arm_display_watch;
             if(useIrq) {
-                const bool useSurf=gopSurfaceFence && e1HaveSurf && !(e1Flags&((1u<<0)|(1u<<4)));
+                const bool useSurf=gopSurfaceFence && e1HaveSurf && (e1Flags&6u) && !(e1Flags&((1u<<0)|(1u<<4)));
                 fenceWatchArmed=true;
                 native_adreno_arm_display_watch(e1SurfTarget[0],e1SurfTarget[1],fenceTarget,useSurf);
                 fenceTimer->setTimeoutUS(2000);
@@ -1104,6 +1126,7 @@ public:
             presentIsRotRing=false;presentRotRingSlot=0;
             dropSources();
             notifyBacklightDisplay(false);
+            elden_dpu_refresh165::onDisplayOff();
             if(elden_dpu_panel_sleep::isEnabled())elden_dpu_panel_sleep::onDisplayOff(elden_dpu_direct::isActive());
             else elden_dpu_dark_vfp::onDisplayOff();
             elden_dpu_mm0::onDisplayOff(elden_dpu_panel_sleep::isEnabled() && elden_dpu_direct::isActive());
@@ -1112,6 +1135,7 @@ public:
             elden_dpu_mm0::onDisplayOn();
             elden_dpu_panel_sleep::onDisplayOn();
             elden_dpu_dark_vfp::onDisplayOn();
+            elden_dpu_refresh165::onDisplayOn();
             updateScreenPowerState(true);
             if(dispPacingReady)elden_disp_flip_resume(&dispFlipFsm);
             elden_dpu::pcc::onDisplayWake();
@@ -1135,6 +1159,7 @@ public:
         // Nothing in the family publishes IOMFBDisplayRefresh (its platform subclass does), and without it the render server keeps its own
         // 1/60 s heartbeat (int-210: refresh=0). Publish it before any client can find the display, only when sheng-vsync asks for more.
         unsigned hz=0;PE_parse_boot_argn("sheng-vsync",&hz,sizeof(hz));
+        hz=elden_dpu_refresh165::effectiveVsyncHz(hz);
         if(primary && hz>60 && hz<=240)native_legacy_set_refresh_properties(this);
         // Wave 30-Sprint 1: Publish IOMFBNumLayers = {MaxNumLayers: 1} before registerService
         // so WindowServer/CoreAnimation always sees single-layer composition from boot without
@@ -1146,6 +1171,9 @@ public:
                 setProperty("IOMFBNumLayers",layers);
             }
             OSSafeReleaseNULL(count);OSSafeReleaseNULL(layers);
+            // [H11] Disable QuartzCore hardware flip capability (display+0x77c8 bit 15) since
+            // EldenDpuDirectScanout scans linear untransformed VIG0/VIG1 only.
+            setProperty("IOMFBDisableFlip",kOSBooleanTrue);
             if(legacyRelbufInfoEnabled())setProperty("SupportRelbufInfoCb",1ULL,32);
         }
         IOService::registerService(options);native_legacy_registration_observed(this);
@@ -1159,6 +1187,7 @@ public:
     bool getRefreshAttributes(uint64_t *words,bool fixed) override {
         if(!IOMobileFramebufferLegacy::getRefreshAttributes(words,fixed) || !words)return false;
         unsigned hz=0;PE_parse_boot_argn("sheng-vsync",&hz,sizeof(hz));
+        hz=elden_dpu_refresh165::effectiveVsyncHz(hz);
         if(hz<=60 || hz>240)return true;
         unsigned locked=0;PE_parse_boot_argn("sheng-vsync-fixed",&locked,sizeof(locked));
         const uint64_t interval=(1ull<<32)/hz;
@@ -1628,7 +1657,22 @@ public:
                     rectangles=rectangles && rect[0]==0 && rect[1]==0 && rect[2]==width && rect[3]==height;
                 }
                 bool options=true;for(unsigned offset=804;offset<=812;offset+=4)options=options && word(offset)==0;
-                if(width && height && rectangles && options && word(816)==width && word(820)==height) {
+                // [H11] Enforce swapTransforms[0] (offset 0x244 = 580, bits 0..2) == 0 so rotated/flipped
+                // landscape swaps are never scanned out untransformed (boot-arg fuse: elden-reject-swap-xform=0).
+                unsigned rejectXform=1u;
+                PE_parse_boot_argn("elden-reject-swap-xform",&rejectXform,sizeof(rejectXform));
+                const uint32_t swapTransform=word(580)&7u;
+                if(rejectXform && swapTransform!=0u) {
+                    static volatile uint32_t seenTransforms=0u;
+                    const uint32_t bit=1u<<swapTransform;
+                    if((__atomic_fetch_or(&seenTransforms,bit,__ATOMIC_RELAXED)&bit)==0u) {
+                        IOLog("\nELDEN_DISPLAY swap_reject_xform=%u dims=%ux%u surf=%llux%llu\n",
+                            swapTransform,width,height,
+                            (unsigned long long)native_legacy_surface_width(surface),
+                            (unsigned long long)native_legacy_surface_height(surface));
+                    }
+                    reason=7;
+                } else if(width && height && rectangles && options && word(816)==width && word(820)==height) {
                     reason=4;
                     IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);
                     // A surface larger than the display (rows or lines padded to the GPU's alignment) is accepted: only the visible rectangle,
@@ -1638,7 +1682,26 @@ public:
                        memory && memory->metaCast("IOMemoryDescriptor") &&
                        native_legacy_surface_bounds(width,height,native_legacy_surface_stride(surface),
                            native_legacy_surface_allocation(surface),memory->getLength())) {
-                        reason=0;accepted=true;
+                        const uint64_t sw=native_legacy_surface_width(surface);
+                        const uint64_t sh=native_legacy_surface_height(surface);
+                        const uint32_t rawXform0=word(580);
+                        if(sw!=width || sh!=height || rawXform0!=0u) {
+                            static volatile uint32_t geomAnomLogs=0u;
+                            if(__atomic_fetch_add(&geomAnomLogs,1u,__ATOMIC_RELAXED)<8u) {
+                                IOLog("\nELDEN_DISPLAY swap_geom_anomaly sw=%llu sh=%llu disp=%ux%u bpr=%llu xform0=0x%x\n",
+                                    (unsigned long long)sw,(unsigned long long)sh,width,height,
+                                    (unsigned long long)native_legacy_surface_stride(surface),rawXform0);
+                            }
+                            unsigned strictDims=0u;
+                            PE_parse_boot_argn("elden-strict-surf-dims",&strictDims,sizeof(strictDims));
+                            if(strictDims && (sw!=width || sh!=height)) {
+                                reason=4;
+                            } else {
+                                reason=0;accepted=true;
+                            }
+                        } else {
+                            reason=0;accepted=true;
+                        }
                     } else {
                         native_legacy_surface_rejected(native_legacy_surface_width(surface),native_legacy_surface_height(surface),
                             native_legacy_surface_format(surface),native_legacy_surface_planes(surface),native_legacy_surface_stride(surface),

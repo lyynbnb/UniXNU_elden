@@ -269,6 +269,18 @@ struct Sta {
        vdevStopped = false;
   uint32_t tdPhase = 0;
   uint64_t teardownWait = 0;
+  // Receive Block Ack (IEEE 802.11 Category 3: ADDBA Req -> REO queue setup -> ADDBA Resp; DELBA -> reset)
+  static constexpr uint32_t kStaBaTids = 8;
+  static constexpr uint16_t kStaBaMaxWindow = 64;
+  bool baEnabled = true;
+  uint8_t baPhase[kStaBaTids] = {};   // 0=idle, 1=REO setup WMI, 2=ADDBA Resp TX, 3=DELBA REO reset
+  uint8_t baToken[kStaBaTids] = {};
+  uint16_t baWindow[kStaBaTids] = {};
+  uint16_t baTimeout[kStaBaTids] = {};
+  uint16_t baSsn[kStaBaTids] = {};
+  uint16_t baStatus[kStaBaTids] = {};
+  uint16_t baActiveWin[kStaBaTids] = {};
+  uint32_t baAddbaRx = 0, baAddbaRespTx = 0, baDelbaRx = 0;
   // counters
   uint32_t events = 0, mgmtSeen = 0, mgmtOurs = 0, mgmtOthers = 0;
   void (*note)(void *ctx, int step, const char *what) = nullptr;
@@ -1003,6 +1015,37 @@ inline bool staOnEvent(Sta &s, uint32_t id, const uint8_t *payload, uint32_t len
       s.saQueryPending = true;
       return true;
     }
+    if (a.kind == kDot11AnsAddbaReq && a.toUs && s.baEnabled && s.step == kStaAssociated) {
+      ++s.mgmtOurs;
+      ++s.baAddbaRx;
+      if (a.baTid < Sta::kStaBaTids && s.env.reoq.va) {
+        const uint32_t tid = a.baTid;
+        s.baToken[tid] = a.baDialogToken;
+        s.baTimeout[tid] = a.baTimeout;
+        s.baSsn[tid] = a.baSsn;
+        if (a.baPolicy != 1u) {
+          s.baWindow[tid] = 0;
+          s.baStatus[tid] = 37;   // request declined (delayed BA unsupported)
+          s.baPhase[tid] = 2;
+        } else {
+          uint16_t win = a.baBufSize ? a.baBufSize : Sta::kStaBaMaxWindow;
+          if (win > Sta::kStaBaMaxWindow) win = Sta::kStaBaMaxWindow;
+          if (win < 2u) win = 2u;
+          s.baWindow[tid] = win;
+          s.baStatus[tid] = 0;
+          s.baPhase[tid] = 1;
+        }
+      }
+      return true;
+    }
+    if (a.kind == kDot11AnsDelba && a.toUs && s.baEnabled && s.step == kStaAssociated) {
+      ++s.mgmtOurs;
+      ++s.baDelbaRx;
+      if (a.baInitiator && a.baTid < Sta::kStaBaTids && s.env.reoq.va) {
+        s.baPhase[a.baTid] = 3;
+      }
+      return true;
+    }
     if ((a.kind == kDot11AnsDeauth || a.kind == kDot11AnsDisassoc) && (a.toUs || a.broadcast)) {
       ++s.mgmtOurs;
       if (s.disconnect) return true;
@@ -1317,6 +1360,70 @@ inline int staRun(Sta &s, uint64_t nowMs)
       s.saQueryPending = false;
       if (length) (void)postFrame(s, kStaFrameDeauth, length, kDot11Action);
       break;
+    }
+    if (s.baEnabled && paced) {
+      bool baHandled = false;
+      for (uint32_t tid = 0; tid < Sta::kStaBaTids; ++tid) {
+        const uint8_t ph = s.baPhase[tid];
+        if (!ph) continue;
+        if (ph == 1u && s.env.reoq.va) {
+          if (s.baActiveWin[tid] == s.baWindow[tid] && s.baActiveWin[tid] > 1u) {
+            s.baPhase[tid] = 2u;
+            baHandled = true;
+            break;
+          }
+          uint8_t *q = s.env.reoq.va + reoqOffset(tid);
+          reoQueueInit(q, tid, s.baWindow[tid], s.baSsn[tid]);
+#if defined(__aarch64__)
+          __asm__ volatile("dsb oshst" ::: "memory");
+#else
+          __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
+          const uint32_t vdev = s.options.vdevId;
+          const uint8_t *peer = s.bssid;
+          const uint64_t bus = s.env.reoq.bus + reoqOffset(tid);
+          const uint32_t win = s.baWindow[tid];
+          if (post(s, [&](WmiWriter &w, uint8_t *b, uint32_t c) {
+                return assocBuildReorderQueueSetup(w, b, c, vdev, peer, tid, bus, win);
+              })) {
+            s.baActiveWin[tid] = s.baWindow[tid];
+            s.baPhase[tid] = 2u;
+          }
+          baHandled = true;
+          break;
+        }
+        if (ph == 2u && s.env.frame[kStaFrameDeauth].va) {
+          const StaDma &d = s.env.frame[kStaFrameDeauth];
+          const uint32_t length = dot11BuildAddbaResp(d.va, d.bytes, s.env.ownMac, s.bssid, ++s.seq,
+                                                      s.baToken[tid], s.baStatus[tid], uint8_t(tid),
+                                                      s.baWindow[tid], s.baTimeout[tid]);
+          s.baPhase[tid] = 0u;
+          if (length && postFrame(s, kStaFrameDeauth, length, kDot11Action)) ++s.baAddbaRespTx;
+          baHandled = true;
+          break;
+        }
+        if (ph == 3u && s.env.reoq.va) {
+          uint8_t *q = s.env.reoq.va + reoqOffset(tid);
+          reoQueueInit(q, tid, 1u, 0u);
+#if defined(__aarch64__)
+          __asm__ volatile("dsb oshst" ::: "memory");
+#else
+          __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
+          const uint32_t vdev = s.options.vdevId;
+          const uint8_t *peer = s.bssid;
+          const uint64_t bus = s.env.reoq.bus + reoqOffset(tid);
+          if (post(s, [&](WmiWriter &w, uint8_t *b, uint32_t c) {
+                return assocBuildReorderQueueSetup(w, b, c, vdev, peer, tid, bus, 1u);
+              })) {
+            s.baActiveWin[tid] = 1u;
+            s.baPhase[tid] = 0u;
+          }
+          baHandled = true;
+          break;
+        }
+      }
+      if (baHandled) break;
     }
     if (s.options.holdMs && nowMs > s.deadline) beginTeardown(s, nowMs);
     break;

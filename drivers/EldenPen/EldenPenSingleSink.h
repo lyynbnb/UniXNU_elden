@@ -91,6 +91,83 @@ static inline uint64_t elden_pen_apply_eraser_mode(uint64_t v, unsigned mode, ui
     return v;
 }
 
+/* Apple Pencil Pro-style hover / double-tap / squeeze HID gesture state (boot-arg elden-pen-pro=1|2).
+ * Zero TouchSource.py edits; reuses single built-in digitizer Report 3 (80 B) bits 57..62:
+ *   - Hover      : in_range=1, tip=0, pressure=0 streams live XY + tilt pose (0xe7 0x01)
+ *   - Double-Tap : two side-button presses within 350 ms while in_range -> toggles invert|eraser
+ *   - Squeeze    : side-button held >= 300 ms while hovering (tip=0) -> asserts secondary barrel (bit 62)
+ *                  in mode 1, or toggles invert|eraser in mode 2. */
+enum {
+    EldenPenProDoubleTapWindowUs = 350000U,
+    EldenPenProSqueezeHoldUs = 300000U,
+};
+typedef struct {
+    uint64_t press_start_us;
+    uint64_t last_click_us;
+    uint32_t hover_frames;
+    uint32_t double_tap_events;
+    uint32_t squeeze_events;
+    uint16_t last_distance;
+    uint8_t prev_btn;
+    uint8_t squeeze_fired;
+    uint8_t eraser_latched;
+    uint8_t hover_active;
+} EldenPenProState;
+
+static inline uint64_t elden_pen_apply_pro_gestures(uint64_t v, uint16_t distance, uint64_t now_us,
+                                                    unsigned pro_mode, EldenPenProState *st) {
+    if (pro_mode == 0U || !st) return v;
+    if (v == 0ULL) {
+        st->prev_btn = 0U;
+        st->squeeze_fired = 0U;
+        st->hover_active = 0U;
+        st->last_distance = 0U;
+        return 0ULL;
+    }
+    const unsigned tip = (unsigned)((v >> 57) & 1U);
+    const uint8_t btn = (uint8_t)((v >> 58) & 1U);
+    const unsigned range = (unsigned)((v >> 59) & 1U);
+    st->last_distance = distance;
+    if (range && !tip) {
+        st->hover_active = 1U;
+        st->hover_frames++;
+    } else {
+        st->hover_active = 0U;
+    }
+    if (range && btn && !st->prev_btn) {
+        st->press_start_us = now_us;
+        st->squeeze_fired = 0U;
+        if (st->last_click_us && now_us >= st->last_click_us &&
+            (now_us - st->last_click_us) <= (uint64_t)EldenPenProDoubleTapWindowUs) {
+            st->double_tap_events++;
+            st->eraser_latched = (uint8_t)(!st->eraser_latched);
+            st->last_click_us = 0ULL;
+        } else {
+            st->last_click_us = now_us;
+        }
+    } else if (range && btn && st->prev_btn && !tip && !st->squeeze_fired) {
+        if (now_us >= st->press_start_us &&
+            (now_us - st->press_start_us) >= (uint64_t)EldenPenProSqueezeHoldUs) {
+            st->squeeze_fired = 1U;
+            st->squeeze_events++;
+            st->last_click_us = 0ULL;
+            if (pro_mode == 2U) st->eraser_latched = (uint8_t)(!st->eraser_latched);
+        }
+    } else if (!btn) {
+        st->squeeze_fired = 0U;
+    }
+    st->prev_btn = btn;
+    if (range && st->squeeze_fired && pro_mode == 1U) {
+        v &= ~(1ULL << 58);
+        v |= (1ULL << 62);
+    }
+    if (range && st->eraser_latched) {
+        v &= ~(1ULL << 58);
+        v |= (1ULL << 60) | (1ULL << 61);
+    }
+    return v;
+}
+
 static inline uint8_t elden_pen_unpack_flags(uint64_t v) {
     const unsigned tip = (unsigned)((v >> 57) & 1U);
     const unsigned barrel = (unsigned)((v >> 58) & 1U);

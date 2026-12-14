@@ -353,8 +353,10 @@ void native_legacy_pm_observed(unsigned event,IOReturn status,unsigned long ordi
 }
 void native_legacy_swap_stage(unsigned event) {(void)event;}
 void native_legacy_swap_validation_observed(bool accepted,unsigned reason,const void *,const void *) {
-    if(++validations<=32 || (!accepted && validations%128==0))
-        report("\nELDEN_DISPLAY swap=%u accepted=%u reason=%u\n",validations,accepted,reason);
+    static unsigned rejections=0;
+    const bool logReject=!accepted && (++rejections<=16 || (rejections%128)==0);
+    if(++validations<=32 || logReject)
+        report("\nELDEN_DISPLAY swap=%u accepted=%u reason=%u rej=%u\n",validations,accepted,reason,rejections);
 }
 void native_legacy_surface_rejected(uint64_t w,uint64_t h,uint32_t format,uint32_t planes,uint64_t stride,uint64_t allocation,uint64_t bytes) {
     if(validations<=32)report("\nELDEN_DISPLAY rejected surface=%llux%llu format=%x planes=%u stride=%llu allocation=%llu bytes=%llu\n",w,h,format,planes,stride,allocation,bytes);

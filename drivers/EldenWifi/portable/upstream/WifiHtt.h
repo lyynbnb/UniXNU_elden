@@ -275,8 +275,8 @@ inline uint32_t httRefillFree(const HttRx &rx)
   return r.entries - 1 - used;
 }
 
-// Buffer `buffer` (its cookie) into the refill ring again; false when it is not one of the refill ring's or there is no room.
-inline bool httRefillPost(HttRx &rx, uint32_t buffer)
+// Buffer `buffer` into the refill ring without immediately publishing the head pointer (pair with httRefillFlush).
+inline bool httRefillPostDeferred(HttRx &rx, uint32_t buffer)
 {
   using namespace httdetail;
   HttRing &r = rx.ring[kHttRefill];
@@ -284,8 +284,22 @@ inline bool httRefillPost(HttRx &rx, uint32_t buffer)
   if (!httRefillFree(rx)) return false;
   putBuffer(r.va + r.ours * r.entryWords * 4, rx.refillBus[buffer], rx.rbm, buffer);
   r.ours = (r.ours + 1) % r.entries;
-  store(r.head, r.ours * r.entryWords);
   ++rx.refillPosted;
+  return true;
+}
+
+inline void httRefillFlush(HttRx &rx)
+{
+  using namespace httdetail;
+  HttRing &r = rx.ring[kHttRefill];
+  if (r.planned) store(r.head, r.ours * r.entryWords);
+}
+
+// Buffer `buffer` (its cookie) into the refill ring again; false when it is not one of the refill ring's or there is no room.
+inline bool httRefillPost(HttRx &rx, uint32_t buffer)
+{
+  if (!httRefillPostDeferred(rx, buffer)) return false;
+  httRefillFlush(rx);
   return true;
 }
 

@@ -28,9 +28,9 @@
 
 namespace pianowifi {
 
-constexpr uint32_t kDpTclEntries = 64, kDpTxCompEntries = 64, kDpReoEntries = 256, kDpReoExcEntries = 128,
-                   kDpRelEntries = 256, kDpIdleEntries = 1024;
-constexpr uint32_t kDpTxBuffers = 32, kDpTxBufferBytes = 2048;
+constexpr uint32_t kDpTclEntries = 256, kDpTxCompEntries = 256, kDpReoEntries = 1024, kDpReoExcEntries = 256,
+                   kDpRelEntries = 512, kDpIdleEntries = 1024;
+constexpr uint32_t kDpTxBuffers = 128, kDpTxBufferBytes = 2048;
 constexpr uint32_t kDpReoErrQueueAddrZero = 0;   // the reorder unit's error 0: no queue descriptor for the frame's TID
 constexpr uint32_t kDpLinkDescBytes = 128;
 // An MSDU link descriptor (the exception ring's entries name these): a 4-byte header, the next descriptor's address info (8),
@@ -91,6 +91,7 @@ struct Dp {
   uint64_t linkBus = 0;
   uint32_t linkDescs = 0;
   DpTxBuf tx[kDpTxBuffers];
+  uint32_t txNextHint = 0;
   HttRx *rx = nullptr;             // the refill ring the receive buffers go back into
   bool planned = false, programmed = false, txReady = false, ptkReady = false;
   uint32_t vdevId = 0, pdevId = 0, bank = 0, tclMetadata = 0, searchIndex = 0, cacheSet = 0, tid = 0;
@@ -404,9 +405,24 @@ inline uint32_t httBuildRxSelection(uint8_t *at, uint32_t capacity, uint32_t rad
   return bytes;
 }
 
-// An 802.3 frame out: a transmit buffer, the descriptor, the TCL ring's head. False when the station is not up, the frame does
-// not fit, every buffer is in flight or the ring is full (the caller keeps the frame for a later turn or drops it).
-inline bool dpSend(Dp &dp, const ChipIo &io, const uint8_t *frame, uint32_t length)
+namespace dpdetail {
+// Pure-scalar 64-bit word copy (0 FP/SIMD, avoids byte-by-byte WC store-combining stalls).
+inline void copyFast(uint8_t *dst, const uint8_t *src, uint32_t n)
+{
+  uint32_t i = 0;
+  if (((reinterpret_cast<uintptr_t>(dst) | reinterpret_cast<uintptr_t>(src)) & 7u) == 0u) {
+    uint64_t *d64 = reinterpret_cast<uint64_t *>(dst);
+    const uint64_t *s64 = reinterpret_cast<const uint64_t *>(src);
+    const uint32_t words = n >> 3;
+    for (uint32_t w = 0; w < words; ++w) d64[w] = s64[w];
+    i = words << 3;
+  }
+  for (; i < n; ++i) dst[i] = src[i];
+}
+}  // namespace dpdetail
+
+// Enqueue one 802.3 frame into TCL without ringing the MMIO doorbell (pair with dpTxFlush).
+inline bool dpSendQueued(Dp &dp, const uint8_t *frame, uint32_t length)
 {
   using namespace dpdetail;
   if (!dp.txReady) {
@@ -418,11 +434,15 @@ inline bool dpSend(Dp &dp, const ChipIo &io, const uint8_t *frame, uint32_t leng
     return false;
   }
   int buffer = -1;
-  for (uint32_t i = 0; i < kDpTxBuffers; ++i)
-    if (!dp.tx[i].busy) {
-      buffer = int(i);
+  const uint32_t start = dp.txNextHint % kDpTxBuffers;
+  for (uint32_t step = 0; step < kDpTxBuffers; ++step) {
+    const uint32_t idx = (start + step) % kDpTxBuffers;
+    if (!dp.tx[idx].busy) {
+      buffer = int(idx);
+      dp.txNextHint = (idx + 1u) % kDpTxBuffers;
       break;
     }
+  }
   if (buffer < 0) {
     ++dp.st.txNoBuffer;
     return false;
@@ -434,7 +454,7 @@ inline bool dpSend(Dp &dp, const ChipIo &io, const uint8_t *frame, uint32_t leng
     return false;
   }
   DpTxBuf &b = dp.tx[buffer];
-  for (uint32_t i = 0; i < length; ++i) b.va[i] = frame[i];
+  copyFast(b.va, frame, length);
   b.length = length;
   b.busy = true;
   uint8_t *e = r.va + r.ours * r.words * 4;
@@ -449,14 +469,29 @@ inline bool dpSend(Dp &dp, const ChipIo &io, const uint8_t *frame, uint32_t leng
   put32(e + 24, encEapol ? 0u : (dp.searchIndex | dp.cacheSet << kDpTclCacheSetShift));
   put32(e + 28, 0);
   r.ours = (r.ours + 1) % r.entries;
-  publishBarrier();
-  write(dp, io, r.r2, r.ours * r.words);
   ++dp.st.txFrames;
   dp.st.txBytes += length;
   if (isEapol) {
     ++dp.st.txEapol;
     if (encEapol) ++dp.st.txEapolEnc;
   }
+  return true;
+}
+
+inline void dpTxFlush(Dp &dp, const ChipIo &io)
+{
+  using namespace dpdetail;
+  CeRing &r = dp.tcl;
+  publishBarrier();
+  write(dp, io, r.r2, r.ours * r.words);
+}
+
+// An 802.3 frame out: a transmit buffer, the descriptor, the TCL ring's head. False when the station is not up, the frame does
+// not fit, every buffer is in flight or the ring is full (the caller keeps the frame for a later turn or drops it).
+inline bool dpSend(Dp &dp, const ChipIo &io, const uint8_t *frame, uint32_t length)
+{
+  if (!dpSendQueued(dp, frame, length)) return false;
+  dpTxFlush(dp, io);
   return true;
 }
 
@@ -567,12 +602,13 @@ inline uint32_t dpPoll(Dp &dp, const ChipIo &io, Deliver deliver)
       const uint8_t *va = rx->refillVa[cookie];
       if (va)
         deliverBuffer(dp, va, (msdu & kDpMsduFirst) != 0, (msdu & kDpMsduLast) != 0, (msdu & kDpMsduContinuation) != 0, deliver);
-      // the buffer goes back into the refill ring whatever its frame was
-      if (httRefillPost(*rx, cookie)) ++dp.st.rxRecycled;
+      // the buffer goes back into the refill ring whatever its frame was (batched head update below)
+      if (httRefillPostDeferred(*rx, cookie)) ++dp.st.rxRecycled;
       else ++dp.st.rxRecycleFull;
     }
     if (moved) {
       publishBarrier();
+      if (dp.rx) httRefillFlush(*dp.rx);
       write(dp, io, r.r2 + 4, r.ours * r.words);
     }
   }

@@ -26,6 +26,8 @@ int PE_parse_boot_argn(const char *,void *,int);
 extern volatile uint32_t elden_screen_off_state __attribute__((weak_import));
 int elden_wcn_uart_backend_is_idle(void) __attribute__((weak_import));
 void elden_wcn_uart_backend_idle_hint(int enter) __attribute__((weak_import));
+extern volatile uint32_t elden_wifi_active_2g_freq_mhz __attribute__((weak_import));
+extern volatile uint32_t elden_wifi_coex_eapol_active __attribute__((weak_import));
 }
 namespace {
 constexpr const char *ControlName="com.apple.uart.sk.bluetooth";
@@ -39,8 +41,10 @@ struct Host{
     proc_t client_proc=nullptr;
     uint32_t kick=0,room=0;bool withdrawing=false;
     uint8_t clk_gate_enabled=0,clk_gated=0;
+    uint8_t perf_tune=0,active_poll_ms=4u;
     uint64_t idle_since_ms=0;
     uint32_t gate_enters=0,gate_exits=0,gated_sleeps=0;
+    uint32_t consec_drops=0;
 };
 constexpr uint32_t kEldenBtClkGateDefault=1u; /* Wave 47-P38 default-off (+0 B boot-args); elden-bt-clk-gate=1 opt-in */
 constexpr uint64_t kEldenBtClkGateHoldMs=1000ULL;
@@ -48,6 +52,16 @@ constexpr unsigned kEldenBtClkGateSleepMs=250u;
 static uint32_t bt_read_screen_off(void){
     return (&elden_screen_off_state!=nullptr)
         ?(__atomic_load_n(&elden_screen_off_state,__ATOMIC_ACQUIRE)&1u):0u;
+}
+static void bt_sync_wifi_coex(Host *h){
+    const uint32_t f=(&elden_wifi_active_2g_freq_mhz!=nullptr)
+        ?__atomic_load_n(&elden_wifi_active_2g_freq_mhz,__ATOMIC_ACQUIRE):0u;
+    const uint32_t e=(&elden_wifi_coex_eapol_active!=nullptr)
+        ?(__atomic_load_n(&elden_wifi_coex_eapol_active,__ATOMIC_ACQUIRE)&1u):0u;
+    const uint8_t active=(f>=2412u&&f<=2472u)?1u:0u;
+    h->bridge.wifi_2g_freq_mhz=active?(uint16_t)f:0u;
+    h->bridge.wifi_2g_active=active;
+    h->bridge.wifi_eapol_active=(uint8_t)e;
 }
 static bool bt_uart_is_idle(void){
     return (&elden_wcn_uart_backend_is_idle!=nullptr)?(elden_wcn_uart_backend_is_idle()!=0):false;
@@ -88,7 +102,7 @@ static errno_t connect(kern_ctl_ref,struct sockaddr_ctl *address,void **info){
     proc_t proc=proc_find(pid);if(proc==nullptr)return ESRCH;
     IOLockLock(h->lock);
     if(h->client_proc!=nullptr){IOLockUnlock(h->lock);proc_rele(proc);return EBUSY;}
-    h->client_proc=proc;IOLockUnlock(h->lock);
+    h->client_proc=proc;h->consec_drops=0;IOLockUnlock(h->lock);
     int rc=pb_bridge_connect(&h->bridge,address->sc_unit,pid);
     if(rc){
         IOLockLock(h->lock);if(h->client_proc==proc)h->client_proc=nullptr;IOLockUnlock(h->lock);
@@ -99,7 +113,7 @@ static errno_t connect(kern_ctl_ref,struct sockaddr_ctl *address,void **info){
 static errno_t disconnect(kern_ctl_ref,u_int32_t unit,void *info){
     Host *h=static_cast<Host *>(info);if(!h)return 0;
     pb_bridge_disconnect(&h->bridge,unit);
-    IOLockLock(h->lock);proc_t p=h->client_proc;h->client_proc=nullptr;IOLockUnlock(h->lock);
+    IOLockLock(h->lock);proc_t p=h->client_proc;h->client_proc=nullptr;h->consec_drops=0;IOLockUnlock(h->lock);
     if(p!=nullptr)proc_rele(p);return 0;
 }
 static errno_t send(kern_ctl_ref,u_int32_t unit,void *info,mbuf_t chain,int){
@@ -112,21 +126,20 @@ static errno_t send(kern_ctl_ref,u_int32_t unit,void *info,mbuf_t chain,int){
         if(bytes)pb_bridge_write(&h->bridge,unit,static_cast<const uint8_t *>(mbuf_data(m)),(uint32_t)bytes);
     }
     mbuf_freem(chain);
-    static uint32_t consec_drops=0;
     IOLockLock(h->lock);
     const bool dead=h->bridge.link==PbLinkDead;
     const bool tx_drop=h->bridge.tx_dropped!=dropped;
-    if(dead){consec_drops=0;IOLockUnlock(h->lock);pb_bridge_fail(&h->bridge);return EIO;}
+    if(dead){h->consec_drops=0;IOLockUnlock(h->lock);pb_bridge_fail(&h->bridge);return EIO;}
     if(tx_drop){
-        ++consec_drops;
-        if(consec_drops>=8u){consec_drops=0;IOLockUnlock(h->lock);pb_bridge_fail(&h->bridge);return EIO;}
+        ++h->consec_drops;
+        if(h->consec_drops>=16u){h->consec_drops=0;IOLockUnlock(h->lock);pb_bridge_fail(&h->bridge);return EIO;}
         IOLockUnlock(h->lock);return ENOBUFS;
     }
-    consec_drops=0;IOLockUnlock(h->lock);return 0;
+    h->consec_drops=0;IOLockUnlock(h->lock);return 0;
 }
 static bool control(Host *h){
     kern_ctl_reg r={};strlcpy(r.ctl_name,ControlName,sizeof(r.ctl_name));
-    r.ctl_flags=CTL_FLAG_REG_SOCK_STREAM;r.ctl_sendsize=8192;r.ctl_recvsize=65536;
+    r.ctl_flags=CTL_FLAG_REG_SOCK_STREAM;r.ctl_sendsize=32768;r.ctl_recvsize=65536;
     r.ctl_connect=connect;r.ctl_disconnect=disconnect;r.ctl_send=send;
     return ctl_register(&r,&h->control)==0;
 }
@@ -203,6 +216,13 @@ extern "C" int elden_bt_host_publish(const EldenWcnStartupIo *uart,const uint8_t
     uint32_t bt_le_coex=bt_le_fix?1u:0u;
     (void)PE_parse_boot_argn("elden-bt-le-coex",&bt_le_coex,sizeof(bt_le_coex));
     h->bridge.le_scan_coex=bt_le_coex?1u:0u;
+    uint32_t bt_perf=bt_le_fix?1u:0u;
+    (void)PE_parse_boot_argn("elden-bt-perf",&bt_perf,sizeof(bt_perf));
+    h->perf_tune=bt_perf?1u:0u;
+    h->bridge.le_perf_tune=h->perf_tune;
+    uint32_t bt_poll_ms=4u;
+    (void)PE_parse_boot_argn("elden-bt-poll-ms",&bt_poll_ms,sizeof(bt_poll_ms));
+    h->active_poll_ms=(uint8_t)((bt_poll_ms>=1u&&bt_poll_ms<=16u)?bt_poll_ms:4u);
     uint32_t bt_clk_gate=kEldenBtClkGateDefault;
     (void)PE_parse_boot_argn("elden-bt-clk-gate",&bt_clk_gate,sizeof(bt_clk_gate));
     h->clk_gate_enabled=(bt_clk_gate==1u)?1u:0u;
@@ -212,7 +232,8 @@ extern "C" int elden_bt_host_publish(const EldenWcnStartupIo *uart,const uint8_t
     }
     {
         char ibs_line[128];
-        snprintf(ibs_line,sizeof(ibs_line),"\nELDEN_BT_HOST published actual H4 transport; no fabricated capabilities (ibs=%u)",(unsigned)h->bridge.ibs.sleep_enabled);
+        snprintf(ibs_line,sizeof(ibs_line),"\nELDEN_BT_HOST published actual H4 transport; no fabricated capabilities (ibs=%u perf=%u poll=%ums)",
+            (unsigned)h->bridge.ibs.sleep_enabled,(unsigned)h->perf_tune,(unsigned)h->active_poll_ms);
         log(ibs_line);
     }
     return 0;
@@ -224,6 +245,7 @@ extern "C" void elden_bt_host_run(void){
         // Do not rely on another UART read noticing a revoked power lease:
         // client backpressure can intentionally prevent reads indefinitely.
         if(elden_wcn_stop_requested()){pb_bridge_fail(&h->bridge);break;}
+        bt_sync_wifi_coex(h);
         int ms=pb_bridge_step(&h->bridge);if(ms<0)break;
         uint64_t now=now_ms(h);
         if(now>=report_at){
@@ -260,6 +282,11 @@ extern "C" void elden_bt_host_run(void){
                 /* Asteroids bcf62fa8b0 backoff: never tight-spin on refused UART clock-gate entry during screen-off IBS sleep. */
                 if(screen_off && ibs_sleeping && !uart_idle && sleep_ms<20u)sleep_ms=20u;
             }
+        }
+        if(h->perf_tune && bt_read_screen_off()==0u &&
+           h->bridge.client && h->bridge.ready && h->bridge.link==PbLinkUp &&
+           sleep_ms>h->active_poll_ms){
+            sleep_ms=h->active_poll_ms;
         }
         if(sleep_ms){IOLockLock(h->lock);if(!h->kick)IOLockSleepDeadline(h->lock,&h->kick,deadline(sleep_ms),THREAD_UNINT);bool kicked=(h->kick!=0u);h->kick=0;IOLockUnlock(h->lock);if(kicked&&h->clk_gated)bt_clk_gate_exit(h);}
     }

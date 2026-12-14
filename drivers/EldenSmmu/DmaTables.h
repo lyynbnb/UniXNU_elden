@@ -18,6 +18,9 @@ unsigned elden_wifi_dma_output_bits(uint32_t id0,uint32_t id2);
 /* Inactive tables only. Real allocator owns/pins the two distinct PA ranges,
  * verifies their CPU mappings and retains them. One call per zeroed stable
  * object. No MMIO/cache publishing/ASID ownership or device activation. */
+int elden_wifi_dma_tables_build_attr(EldenWifiDmaTables *,uint32_t id0,uint32_t id2,
+    uint64_t data_physical,uint64_t table_physical,uint64_t *table_mapping,size_t bytes,
+    unsigned smmu_attr_index);
 int elden_wifi_dma_tables_build(EldenWifiDmaTables *,uint32_t id0,uint32_t id2,
     uint64_t data_physical,uint64_t table_physical,uint64_t *table_mapping,size_t bytes);
 int elden_wifi_dma_tables_audit(EldenWifiDmaTables *,EldenWifiSmmu4KTableAuditResult *);
