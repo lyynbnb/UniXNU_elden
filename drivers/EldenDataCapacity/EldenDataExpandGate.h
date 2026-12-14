@@ -9,6 +9,8 @@
  *   - Live expand is permitted ONLY when boot-arg elden-data-expand-live=1 is
  *     explicitly set during a user-attended maintenance window with a full LUN0
  *     Data backup, valid non-overlapping bounds, and a clean power-loss fence.
+ *   - Fixed C3-05 audit bug: validate nx_magic explicitly against
+ *     ELDEN_APFS_NX_MAGIC instead of passing uint32_t nx_magic as bool allow_format.
  */
 #ifndef ELDEN_DATA_EXPAND_GATE_H
 #define ELDEN_DATA_EXPAND_GATE_H
@@ -28,6 +30,7 @@ typedef struct EldenDataExpandGateStatus {
     uint32_t boot_arg_enabled;
     uint32_t gpt_untouched;
     uint32_t bounds_valid;
+    uint32_t magic_valid;
     uint32_t fence_clean;
     uint32_t live_expand_permitted;
 } EldenDataExpandGateStatus;
@@ -40,12 +43,14 @@ static inline EldenDataExpandGateStatus elden_data_expand_eval_gate(
     uint64_t byte_offset_check,
     bool existing_nx_superblock,
     uint32_t nx_magic,
+    bool allow_format,
     const EldenPowerlossFence *fence)
 {
     EldenDataExpandGateStatus st;
     st.boot_arg_enabled = (boot_arg_val != 0U) ? 1U : 0U;
     st.gpt_untouched = 1U;
     st.bounds_valid = 0U;
+    st.magic_valid = 0U;
     st.fence_clean = 0U;
     st.live_expand_permitted = 0U;
 
@@ -53,12 +58,13 @@ static inline EldenDataExpandGateStatus elden_data_expand_eval_gate(
         return st;
     }
 
+    st.magic_valid = (!existing_nx_superblock || nx_magic == ELDEN_APFS_NX_MAGIC) ? 1U : 0U;
     st.bounds_valid = elden_lun0_expand_bounds_valid(
         layout, target_start_lba, target_end_lba,
-        byte_offset_check, existing_nx_superblock, nx_magic) ? 1U : 0U;
+        byte_offset_check, existing_nx_superblock, allow_format) ? 1U : 0U;
     st.fence_clean = (fence->state == EldenFenceCleanClosed && !fence->half_written_tx) ? 1U : 0U;
 
-    if (st.bounds_valid && st.fence_clean) {
+    if (st.magic_valid && st.bounds_valid && st.fence_clean) {
         st.live_expand_permitted = 1U;
     }
     return st;
