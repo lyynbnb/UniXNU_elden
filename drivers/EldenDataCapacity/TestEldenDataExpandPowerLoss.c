@@ -76,7 +76,6 @@ int main(void) {
     elden_fence_begin_write_epoch(&pf);
     CHECK(elden_fence_commit_and_close(&pf, true) && pf.cache_flushed);
 
-    printf("C3-05 EldenDataExpandGate + PowerLoss FSM tests: %u checks passed (0 failures)
-", g_checks);
+    printf("C3-05 EldenDataExpandGate + PowerLoss FSM tests: %u checks passed (0 failures)\n", g_checks);
     return 0;
 }
