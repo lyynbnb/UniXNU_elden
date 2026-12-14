@@ -1915,6 +1915,18 @@ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
 			    (uint32_t)proc_getcsflags(p));
 		}
 	}
+	/* Wave 52-S9 (P0-1): Rate-limited FrontBoard/RunningBoard 0x8badf00d watchdog
+	 * reason-string capture (max 8 lines/boot, 0 overhead on normal exits). */
+	if (p->p_exit_reason && p->p_exit_reason->osr_code == 0x8badf00dULL) {
+		static volatile uint32_t elden_w52_wd_logs = 0u;
+		if (__atomic_fetch_add(&elden_w52_wd_logs, 1u, __ATOMIC_RELAXED) < 8u) {
+			char *wdesc = exit_reason_get_string_desc(p->p_exit_reason);
+			printf("ELDEN_WATCHDOG_8BADF00D name=%s pid=%d ns=%u flags=0x%llx rv=0x%x cs=0x%x text=%.384s\n",
+			    p->p_name, proc_getpid(p), p->p_exit_reason->osr_namespace,
+			    (unsigned long long)p->p_exit_reason->osr_flags, rv,
+			    (uint32_t)proc_getcsflags(p), wdesc ? wdesc : "none");
+		}
+	}
 
 #if defined(XNU_ELDEN_ICON_OBSERVER) && XNU_ELDEN_ICON_OBSERVER
 	if (elden_icon_cpu_exit_selected(p)) {

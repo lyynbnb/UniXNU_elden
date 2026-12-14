@@ -11,12 +11,17 @@
 #include "upstream/WifiNet.h"
 
 extern "C" int PE_parse_boot_argn(const char *arg_string,void *arg_ptr,int max_len);
+extern "C" void elden_wifi_net_rx_flush(void) __attribute__((weak));
 
 namespace {
 static bool wifi_rejoin_enabled(void){
-    unsigned v=0u;
-    return PE_parse_boot_argn("elden-wifi-rejoin",&v,sizeof(v))&&v!=0u;
+    static int cached=-1;
+    if(cached<0){unsigned v=0u;cached=(PE_parse_boot_argn("elden-wifi-rejoin",&v,sizeof(v))&&v!=0u)?1:0;}
+    return cached!=0;
 }
+static constexpr uint32_t kWifiPerfBa=1u<<0,kWifiPerfBusyPoll=1u<<1,kWifiPerfTxBatch=1u<<2;
+static uint32_t wifi_perf_flags=0x3fu;
+static uint64_t last_snapshot_ms=0;
 using namespace pianowifi;
 static Ce ce;
 static HttRx htt;
@@ -306,15 +311,23 @@ static void ps_turn(uint64_t now){
     ps_step=0;ps_applied=want;++ps_changes;
     notice(804,want?"station power save BMPS enabled":"station power save CAM active");
 }
-static void transmit(){
-    for(unsigned budget=0;budget<16;budget++){
+static uint32_t transmit(){
+    const bool batch=(wifi_perf_flags&kWifiPerfTxBatch)!=0u;
+    const unsigned max_budget=batch?64u:16u;
+    uint32_t sent_count=0u;
+    for(unsigned budget=0;budget<max_budget;budget++){
         lock();const NetFrame *f=netQueuePeek(tx_queue);
-        if(!f){unlock();return;}
-        if(f->eapol&&live&&!dp.txReady){unlock();return;}
+        if(!f){unlock();break;}
+        if(f->eapol&&live&&!dp.txReady){unlock();break;}
         if(!dp.txReady||(!f->eapol&&!sta.authorized)){netQueuePop(tx_queue,false);unlock();continue;}
-        const bool sent=dpSend(dp,{owner_io.owner,owner_io.read,owner_io.write},f->bytes,f->length);
-        if(sent)netQueuePop(tx_queue,true);unlock();if(!sent)return;
+        const bool sent=batch?dpSendQueued(dp,f->bytes,f->length)
+                             :dpSend(dp,{owner_io.owner,owner_io.read,owner_io.write},f->bytes,f->length);
+        if(sent){netQueuePop(tx_queue,true);++sent_count;}
+        unlock();
+        if(!sent)break;
     }
+    if(batch&&sent_count)dpTxFlush(dp,{owner_io.owner,owner_io.read,owner_io.write});
+    return sent_count;
 }
 static void station_turn(uint64_t now){
     if(link.step!=kLinkHandOff)return;
@@ -331,6 +344,7 @@ static void station_turn(uint64_t now){
         __atomic_thread_fence(__ATOMIC_RELEASE);
 #endif
         sta.note=sta_notice;sta.ctx=owner_io.owner;staBegin(sta,o,environment,now);
+        sta.baEnabled=(wifi_perf_flags&kWifiPerfBa)!=0u;
         lock();
         if(profile_revision==revision){staSetProfile(sta,profile.ssid,profile.ssid_bytes,profile.security,profile.has_bssid?profile.bssid:nullptr,profile.key_is_pmk!=0);profile_pending=false;user_leave=false;join_revision=revision;sae_done_pending=false;}
         unlock();station_began=1;network_notified=0;
@@ -387,7 +401,7 @@ extern "C" int elden_wifi_station_port_install(const EldenStationPort *value){
 }
 extern "C" int elden_wifi_portable_prepare(const EldenPortableIo *io,void *cpu,uint64_t bus,uint32_t bytes,const uint8_t *mac,uint64_t now){
     if(prepared)return -16;
-    if(!port.context||!io||!io->owner||!io->read||!io->write||!cpu||!mac||bytes!=(4u<<20)||((uintptr_t)cpu&4095)||
+    if(!port.context||!io||!io->owner||!io->read||!io->write||!cpu||!mac||(bytes!=(4u<<20)&&bytes!=(16u<<20))||((uintptr_t)cpu&4095)||
        !bus||(bus&(bytes-1))||bus>UINT32_MAX-(uint64_t)bytes+1||!wmiMacUsable(mac))return -22;
     prepared=1;owner_io=*io;arenaInit(arena,(uint8_t *)cpu,bus,bytes);
     if(!cePlan(ce,arena,kCePipeMaskWithHtt)||!httPlan(htt,arena,true)||!dpPlan(dp,arena,&htt))return -12;
@@ -417,11 +431,18 @@ extern "C" int elden_wifi_portable_tick(void *owner,uint64_t now,EldenPortableSt
         while(rx_selection<kRxRadios){uint8_t m[kHttRxSelectionWords*4];const uint32_t n=httBuildRxSelection(m,sizeof(m),rx_selection);
             const int rc=n?linkSendHtt(link,m,n):-1;if(rc!=1)break;rx_selection++;}
         if(!scan_notice){scan_notice=true;notice(803,"station interface ready from actual WMI/HTT scan");if(callbacks.scan_done)callbacks.scan_done();}
-        port_profile();station_turn(now);follow(now);publish_snapshot();port_link();
+        port_profile();station_turn(now);follow(now);port_link();
     }
-    dpPoll(dp,{owner_io.owner,owner_io.read,owner_io.write},receive);
-    follow(now);key_turn(now);transmit();ps_turn(now);port_replies();publish_snapshot();protocol_status(out);
-    return link.step==kLinkStopped?(link.error?link.error:-5):0;
+    const uint32_t dp_seen=dpPoll(dp,{owner_io.owner,owner_io.read,owner_io.write},receive);
+    if(dp_seen&&&elden_wifi_net_rx_flush!=nullptr)elden_wifi_net_rx_flush();
+    follow(now);key_turn(now);
+    const uint32_t tx_sent=transmit();
+    ps_turn(now);port_replies();
+    const bool dp_busy=(dp_seen!=0u||tx_sent!=0u);
+    if(!dp_busy||now-last_snapshot_ms>=100u){last_snapshot_ms=now;publish_snapshot();}
+    protocol_status(out);
+    if(link.step==kLinkStopped)return link.error?link.error:-5;
+    return (dp_busy&&(wifi_perf_flags&kWifiPerfBusyPoll)!=0u)?1:0;
 }
 extern "C" int elden_wifi_portable_stop_tick(void *owner,uint64_t now){
     if(!prepared||owner!=owner_io.owner||disabled)return -19;
@@ -580,6 +601,18 @@ extern "C" void elden_wifi_station_phy_info(uint32_t *kind,uint32_t *mode,uint32
     if(mode)*mode=sta.phy.phyMode;
     if(width_mhz)*width_mhz=phyWidthMhz(sta.phy);
     if(center_freq)*center_freq=sta.phy.centerFreq;
+}
+extern "C" void elden_wifi_station_set_perf_flags(uint32_t flags){
+    wifi_perf_flags=flags;
+    sta.baEnabled=(flags&kWifiPerfBa)!=0u;
+}
+extern "C" void elden_wifi_station_perf_counters(EldenWifiPerfStats *out){
+    if(!out)return;
+    uint32_t max_win=1u;
+    for(uint32_t t=0;t<Sta::kStaBaTids;++t)if(sta.baActiveWin[t]>max_win)max_win=sta.baActiveWin[t];
+    *out={wifi_perf_flags,sta.baAddbaRx,sta.baAddbaRespTx,sta.baDelbaRx,max_win,
+          dp.st.txNoBuffer,dp.st.txRingFull,tx_queue.full,dp.st.rxRecycleFull,dp.st.rxMulti,
+          dp.st.rxBytes,dp.st.txBytes};
 }
 extern "C" void elden_wifi_station_set_ps_config(int mode,uint32_t inactivity_ms){
     if(!port.context)return;

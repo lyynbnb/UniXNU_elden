@@ -88,6 +88,8 @@ inline uint8_t dot11RateForFirmware(uint8_t rate)
 // Open System: the algorithm 0, the transaction sequence 1, the status 0. Returns the frame's length.
 constexpr uint8_t kDot11Action = 0xd0;
 constexpr uint8_t kDot11Fc1Protected = 0x40;
+constexpr uint8_t kDot11ActionCatBa = 3;
+constexpr uint8_t kDot11BaAddbaReq = 0, kDot11BaAddbaResp = 1, kDot11BaDelba = 2;
 constexpr uint16_t kDot11AuthSae = 3;
 constexpr uint32_t kDot11CcmpHdrBytes = 8;
 constexpr uint8_t kDot11ActionCatSaQuery = 8, kDot11SaQueryReq = 0, kDot11SaQueryResp = 1;
@@ -270,7 +272,7 @@ inline uint32_t dot11BuildAssocRequest(uint8_t *f, uint32_t capacity, const Asso
 // ------------------------------------------------------------------------------------------ what comes back from the air
 enum Dot11FrameKind : uint32_t {
   kDot11AnsNone = 0, kDot11AnsAuth, kDot11AnsAssoc, kDot11AnsDeauth, kDot11AnsDisassoc, kDot11AnsSaQueryReq,
-  kDot11AnsOther
+  kDot11AnsAddbaReq, kDot11AnsDelba, kDot11AnsOther
 };
 
 struct Dot11Answer {
@@ -283,6 +285,9 @@ struct Dot11Answer {
   const uint8_t *authBody = nullptr;
   uint32_t authBodyLen = 0;
   uint8_t saQueryTransId[2] = {};
+  uint8_t baDialogToken = 0, baTid = 0, baPolicy = 0;
+  bool baAmsdu = false, baInitiator = false;
+  uint16_t baBufSize = 0, baTimeout = 0, baSsn = 0;
 };
 
 // A management frame the firmware passed up while a join runs: which of the join's answers it is, if any, and whether it
@@ -358,6 +363,26 @@ inline Dot11Answer dot11Classify(const uint8_t *f, uint32_t length, const uint8_
       a.saQueryTransId[1] = body[3];
       return a;
     }
+    if (bodyBytes >= 9 && body[0] == kDot11ActionCatBa && body[1] == kDot11BaAddbaReq) {
+      const uint32_t param = get16(body + 3);
+      a.kind = kDot11AnsAddbaReq;
+      a.baDialogToken = body[2];
+      a.baAmsdu = (param & 1u) != 0;
+      a.baPolicy = uint8_t((param >> 1) & 1u);
+      a.baTid = uint8_t((param >> 2) & 0xfu);
+      a.baBufSize = uint16_t((param >> 6) & 0x3ffu);
+      a.baTimeout = uint16_t(get16(body + 5));
+      a.baSsn = uint16_t((get16(body + 7) >> 4) & 0xfffu);
+      return a;
+    }
+    if (bodyBytes >= 6 && body[0] == kDot11ActionCatBa && body[1] == kDot11BaDelba) {
+      const uint32_t param = get16(body + 2);
+      a.kind = kDot11AnsDelba;
+      a.baInitiator = ((param >> 11) & 1u) != 0;
+      a.baTid = uint8_t((param >> 12) & 0xfu);
+      a.reason = uint16_t(get16(body + 4));
+      return a;
+    }
     a.kind = kDot11AnsOther;
     return a;
   default:
@@ -380,6 +405,27 @@ inline uint32_t dot11BuildSaQueryResp(uint8_t *f, uint32_t capacity, const uint8
   body[1] = kDot11SaQueryResp;
   body[2] = transId[0];
   body[3] = transId[1];
+  return bytes;
+}
+
+// ADDBA Response (IEEE 802.11 Category=3, Action=1, unprotected). Advertises amsdu=0 so single-MSDU
+// deliverBuffer() never drops A-MSDU subframes while enabling full 64-MPDU A-MPDU aggregation.
+inline uint32_t dot11BuildAddbaResp(uint8_t *f, uint32_t capacity, const uint8_t *own, const uint8_t *bssid,
+                                    uint16_t seq, uint8_t dialogToken, uint16_t status, uint8_t tid,
+                                    uint16_t bufSize, uint16_t timeout)
+{
+  using namespace dot11detail;
+  const uint32_t bytes = kDot11HeaderBytes + 9;
+  if (!f || capacity < bytes || !own || !bssid) return 0;
+  header(f, kDot11Action, bssid, own, bssid, seq);
+  uint8_t *body = f + kDot11HeaderBytes;
+  body[0] = kDot11ActionCatBa;
+  body[1] = kDot11BaAddbaResp;
+  body[2] = dialogToken;
+  put16(body + 3, status);
+  const uint32_t param = (1u << 1) | ((uint32_t(tid) & 0xfu) << 2) | ((uint32_t(bufSize) & 0x3ffu) << 6);
+  put16(body + 5, param);
+  put16(body + 7, timeout);
   return bytes;
 }
 

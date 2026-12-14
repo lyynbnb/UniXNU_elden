@@ -111,6 +111,26 @@ int main(void) {
     assert(elden_pen_pack_single_digitizer(&f, 4095, &packed) == 0);
     assert(elden_pen_unpack_flags(elden_pen_apply_eraser_mode(packed, 2, &prev_btn, &tog)) == 19 && tog == 0);
 
-    puts("PASS: TestSingleSink (Report 3 62B->80B stylus+pose packing, ContactId=11, eraser modes, bounds)");
+    /* 6. Apple Pencil Pro-style hover / double-tap / squeeze gesture state machine (elden-pen-pro=1|2). */
+    EldenPenProState pst = {0};
+    assert(elden_pen_pack_single_digitizer(&hover, 4095, &packed) == 0);
+    uint64_t h1 = elden_pen_apply_pro_gestures(packed, 180, 1000000ULL, 1, &pst);
+    assert(elden_pen_unpack_flags(h1) == 16 && pst.hover_active == 1 && pst.hover_frames == 1 && pst.last_distance == 180);
+    /* Double-tap: two presses 200 ms apart toggle invert|eraser (20 = invert|in_range while hovering). */
+    assert(elden_pen_pack_single_digitizer(&hover_btn, 4095, &packed) == 0);
+    (void)elden_pen_apply_pro_gestures(packed, 150, 2000000ULL, 1, &pst);
+    assert(elden_pen_pack_single_digitizer(&hover, 4095, &packed) == 0);
+    (void)elden_pen_apply_pro_gestures(packed, 150, 2050000ULL, 1, &pst);
+    assert(elden_pen_pack_single_digitizer(&hover_btn, 4095, &packed) == 0);
+    uint64_t dt = elden_pen_apply_pro_gestures(packed, 150, 2200000ULL, 1, &pst);
+    assert(pst.double_tap_events == 1 && pst.eraser_latched == 1 && elden_pen_unpack_flags(dt) == 20);
+    /* Squeeze: hold side button >= 300 ms while hovering asserts bit 62 (secondary barrel). */
+    pst.eraser_latched = 0; pst.prev_btn = 0; pst.squeeze_fired = 0; pst.last_click_us = 0;
+    assert(elden_pen_pack_single_digitizer(&hover_btn, 4095, &packed) == 0);
+    (void)elden_pen_apply_pro_gestures(packed, 120, 3000000ULL, 1, &pst);
+    uint64_t sq = elden_pen_apply_pro_gestures(packed, 120, 3350000ULL, 1, &pst);
+    assert(pst.squeeze_events == 1 && ((sq >> 62) & 1ULL) == 1ULL && ((sq >> 58) & 1ULL) == 0ULL);
+
+    puts("PASS: TestSingleSink (Report 3 62B->80B stylus+pose packing, ContactId=11, eraser+pro modes, bounds)");
     return 0;
 }

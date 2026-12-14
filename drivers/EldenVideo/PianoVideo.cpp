@@ -29,7 +29,7 @@
 // piano-video-samples=N (read the clock words again every S s, N times, default 3), piano-video-stop=STEP (levels 2-4: power
 // everything down after that step), piano-video-mmcx-floor=VLVL (default 0x140: MMCX is never voted or lowered below the boot
 // display's NOM_L1). Without piano-video the driver declines in probe() and maps nothing.
-#include "../include/PianoDriverDefaults.h"
+#include "include/PianoDriverDefaults.h"
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>
@@ -61,13 +61,13 @@ extern volatile uint32_t sm8750_rpmh_drv2_owner;
 extern unsigned long gPhysBase, gPhysSize;
 // The shared multimedia votes (package/include/PianoMmVotes.h): MXC, MMCX and MM1 reference-counted with PianoCamera; the words are
 // PianoA830's too (board/PianoA830.cpp).
-extern volatile uint32_t piano_mm_votes_owner;
-extern volatile uint32_t piano_mm_votes[32];
+extern volatile uint32_t elden_mm_votes_owner;
+extern volatile uint32_t elden_mm_votes[32];
 // Post-mortem breadcrumb (also in the console log): the last stage reached, negative when it failed there.
 volatile int32_t piano_video_stage = 0;
 }
 #include "VideoBringup.h"
-#include "../common/PianoIrq.h"
+#include "common/PianoIrq.h"
 #include "VideoEncodeSession.h"
 #include "VideoEncodeContract.h"
 #include "VideoDecodeControls.h"
@@ -169,7 +169,10 @@ uint32_t directBootSetting()
 
 void readArgs()
 {
-  gArgs.level = bootArg("piano-video", pianoboot::kDefaultVideoLevel);
+  // Wave 52-S6 default-off gate: absent or elden-video=0 keeps driver completely inert.
+  // elden-video=1 defaults to level 1 (read-only survey); elden-video=N (or piano-video=N) selects V1..V6.
+  const uint32_t eldenGate = bootArg("elden-video", 0);
+  gArgs.level = eldenGate ? bootArg("piano-video", eldenGate <= 6 ? eldenGate : 1) : 0;
   gArgs.cc = bootArg("piano-video-cc", 1) ? 1 : 0;
   gArgs.smmu = clampArg("piano-video-smmu", 2, 2);
   gArgs.carveout = bootArg("piano-video-carveout", 0) ? 1 : 0;
@@ -628,8 +631,8 @@ struct KernelHw {
     uint32_t expected = kDrv2Tag;
     __atomic_compare_exchange_n(&sm8750_rpmh_drv2_owner, &expected, 0u, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
   }
-  volatile uint32_t *mmWords() { return piano_mm_votes; }
-  volatile uint32_t *mmLock() { return &piano_mm_votes_owner; }
+  volatile uint32_t *mmWords() { return elden_mm_votes; }
+  volatile uint32_t *mmLock() { return &elden_mm_votes_owner; }
 
   // K11 #7 (PianoRscIrq.h): the shared RSC TCS-done wake (SPI 5) behind VideoRpmh.h's tcsWake* set — NOT taken here.
   // VideoRpmh's transaction masks its TCS's IRQ_ENABLE bit (its completion rule is the old STATUS + every CMD_STATUS
@@ -1314,7 +1317,7 @@ void encodeThread(void *service, wait_result_t)
 
 extern "C" bool piano_video_native_ready(void)
 {
-  return gArgs.level == 6 && gNativeLock && gBringup.dmaHeld;
+  return gArgs.level == 6 && gNativeLock && gBringup.dmaHeld && !gBringup.quarantineReason;
 }
 
 // The 684 MiB 4K layout reservation is held, from any source (VideoMixedArena.h wideReservationHeld): piano-video-4k=1 or the
@@ -1501,6 +1504,8 @@ extern "C" int piano_video_native_prepare(uint32_t sid, const codec::Config *for
     Options options; options.level=6; options.mmcxFloor=gArgs.mmcxFloor;
     rc=core.run(options);
   }
+  // T1-07 (5542ac3432 / 874365c114): single-session 1 GiB IOVA backing clamp guard.
+  if (!rc && core.layout.arenaBytes() > core.dma.arenaBytes) rc = kErrArgument;
   owner->prepared=rc==0;
   nativeStartTrace(core,sid,resident,rc);
   if(!rc)gHw.attachIrq();   // K11 #32: once per boot, before the session's first HFI wait

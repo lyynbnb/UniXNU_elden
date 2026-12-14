@@ -338,7 +338,7 @@ int elden_wcn_uart_write(EldenWcnUart *u,const uint8_t *data,size_t size,unsigne
                 }
                 uint64_t now=u->io.now_us(u->io.context);
                 if(now<start||now-start>=(uint64_t)timeout*1000u){rc=EldenWcnUartTimeout;break;}
-                delay(u,25);
+                delay(u,n<4u?5u:25u);
             }
             if(rc){dma_tx_cancel(u);return fail(u,rc,true);}
         }

@@ -29,7 +29,15 @@ inline uint32_t get32(const uint8_t *at)
 }
 inline void copy(uint8_t *to, const uint8_t *from, uint32_t n)
 {
-  for (uint32_t i = 0; i < n; ++i) to[i] = from[i];
+  uint32_t i = 0;
+  if (((reinterpret_cast<uintptr_t>(to) | reinterpret_cast<uintptr_t>(from)) & 7u) == 0u) {
+    uint64_t *d64 = reinterpret_cast<uint64_t *>(to);
+    const uint64_t *s64 = reinterpret_cast<const uint64_t *>(from);
+    const uint32_t words = n >> 3;
+    for (uint32_t w = 0; w < words; ++w) d64[w] = s64[w];
+    i = words << 3;
+  }
+  for (; i < n; ++i) to[i] = from[i];
 }
 inline void wipe(volatile uint8_t *at, uint32_t n)
 {
@@ -343,7 +351,7 @@ inline const char *netEapolMessageName(uint32_t message)
 // Frames handed in by other threads (en0's output, the 802.1X port's EAPOL_TX) for the ladder's thread to send; a fixed ring
 // of copies. EAPOL frames may go out before the port is open; the others only after. (Boot 10s: 128 slots, 32 up to 10r; boot
 // 10r's uploads filled 32 at once: 3627 frames refused.)
-constexpr uint32_t kNetQueueSlots = 128;
+constexpr uint32_t kNetQueueSlots = 512;
 struct NetFrame {
   uint16_t length = 0;
   bool eapol = false;

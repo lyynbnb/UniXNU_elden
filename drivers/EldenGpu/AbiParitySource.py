@@ -89,7 +89,7 @@ def abi_h(text):
         '    NativeAdrenoParamsSubmitManifestSeed = 16, /* Method 19 24 B cpu_tag (P0-B1) + Method 20 GetSurfaceGen (3D-4) */\n'
         '    NativeAdrenoParamsStatusPage = 32,          /* M4.9 R2-1: RO shared fence/status page (\'STAT\') */\n'
         '    NativeAdrenoParamsSubmitManifestFlex = 64,  /* Method 21 variable-split manifest (0 until wired) */\n'
-        '    NativeAdrenoParamsImportRwCoherent = 128,   /* PR #37 RW import WB-IS coherent (0 until wired) */\n'
+        '    NativeAdrenoParamsImportRwCoherent = 128,   /* PR #37 Fix A: opt-in WB-IS RW import coherent (elden-gpu-impw-coherent=1) */\n'
         '    NativeAdrenoParamsImportUncachedProbe = 256 /* PR #37 BoMap RequireUncached WC probe */\n'
         '};\n',
         'abi params flags')
@@ -1289,12 +1289,17 @@ def userclient_h(text):
         '    NativeAdrenoAbiSubmit submit_request_{};   /* the submit request as copied in, for the same reason */\n',
         '    NativeAdrenoAbiSubmit submit_request_{};   /* the submit request as copied in, for the same reason */\n'
         '    NativeAdrenoAbiSubmitManifest submit_manifest_request_{};\n'
-        '    NativeAdrenoSubmitManifest submit_manifest_snapshot_{};\n',
+        '    NativeAdrenoSubmitManifest submit_manifest_snapshot_{};\n'
+        '    bool render_server_=false;\n',
         'userclient_h manifest members')
     text = once(text,
         '    static bool systemWriteCombined();\n',
+        '    void setRenderServer(bool on) {render_server_=on;}\n'
+        '    bool isRenderServer() const {return render_server_;}\n'
+        '    bool importRwCoherentAllowed() const {return ownedCoherent() && importRwCoherentEnabled() && !render_server_;}\n'
         '    static bool systemWriteCombined();\n'
         '    static bool ownedCoherent();\n'
+        '    static bool importRwCoherentEnabled();\n'
         '    static bool statusPageEnabled();\n'
         '    static void setStatusPageEnabled(bool enabled);\n',
         'userclient_h static helpers')
@@ -1317,8 +1322,19 @@ def userclient_cpp(text):
     text = once(text,
         'static bool ownedCoherent() {return native_adreno_owned_coherent && native_adreno_io_coherent;}\n'
         'bool NativeAdrenoUserClient::systemWriteCombined() {return native_adreno_wc_enabled && !ownedCoherent();}\n',
+        'extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);\n'
+        'extern "C" {volatile uint32_t native_adreno_import_rw_coherent=~0u;}\n'
         'static volatile uint32_t g_status_page_enabled=0;\n'
         'bool NativeAdrenoUserClient::ownedCoherent() {return native_adreno_owned_coherent && native_adreno_io_coherent;}\n'
+        'bool NativeAdrenoUserClient::importRwCoherentEnabled()\n'
+        '{\n'
+        '    if(native_adreno_import_rw_coherent==~0u) {\n'
+        '        uint32_t on=0;\n'
+        '        PE_parse_boot_argn("elden-gpu-impw-coherent",&on,sizeof on);\n'
+        '        native_adreno_import_rw_coherent=on?1u:0u;\n'
+        '    }\n'
+        '    return native_adreno_import_rw_coherent!=0;\n'
+        '}\n'
         'bool NativeAdrenoUserClient::statusPageEnabled() {return __atomic_load_n(&g_status_page_enabled,__ATOMIC_ACQUIRE)!=0;}\n'
         'void NativeAdrenoUserClient::setStatusPageEnabled(bool enabled) {__atomic_store_n(&g_status_page_enabled,enabled?1u:0u,__ATOMIC_RELEASE);}\n'
         'bool NativeAdrenoUserClient::systemWriteCombined() {return native_adreno_wc_enabled && !ownedCoherent();}\n',
@@ -1334,6 +1350,7 @@ def userclient_cpp(text):
         '        (NativeAdrenoMemory::memoryPressure()?uint32_t(NativeAdrenoParamsMemoryPressure):0u)|\n'
         '        uint32_t(NativeAdrenoParamsSubmitManifest)|uint32_t(NativeAdrenoParamsSubmitManifestSeed)|\n'
         '        (statusPageEnabled()?uint32_t(NativeAdrenoParamsStatusPage):0u)|\n'
+        '        (importRwCoherentAllowed()?uint32_t(NativeAdrenoParamsImportRwCoherent):0u)|\n'
         '        uint32_t(NativeAdrenoParamsImportUncachedProbe);params->max_bo_bytes=maxBoBytes();\n',
         'userclient_cpp query flags')
     text = once(text,
@@ -1414,8 +1431,15 @@ def userclient_cpp(text):
         '            return kIOReturnBadArgument;\n'
         '        if(!entry->memory.ownerUncached())\n'
         '            return kIOReturnUnsupported;\n'
+        '    }\n'
+        '    /* PR #37 Fix A: opt-in WB-IS coherence for non-compositor VM_WIMG_DEFAULT RW imports.\n'
+        '     * Reject if IO coherence/boot-arg is off, caller is render server (non-coherent DPU scanout),\n'
+        '     * backing pages are WC/uncached (ownerUncached), or shareability is not inner-shareable (3). */\n'
+        '    if(entry->memory.imported() && (permissions&2u) && request->writeback) {\n'
+        '        if(!importRwCoherentAllowed() || entry->memory.ownerUncached() || request->shareability!=3u)\n'
+        '            return kIOReturnBadArgument;\n'
         '    }\n',
-        'userclient_cpp mapBo require_uncached gate')
+        'userclient_cpp mapBo require_uncached + importRwCoherent gate')
     text = once(text,
         '    if(status)return status;\n'
         '    entry->mapped=handle;entry->iova=request->iova;entry->mapped_state=true;\n',
@@ -1794,6 +1818,11 @@ def publish_cpp(text):
         '    if(type==NativeAdrenoHandoffOpenType) {\n',
         '    if(owningTask!=kernel_task && (type==NativeAdrenoGlSurfaceOpenType0 || type==NativeAdrenoGlSurfaceOpenType2)) {\n        if(macf || resolver!=uint32_t(kIOReturnSuccess)) {\n            connection->setProperty("NativeSandboxGrant",kOSBooleanTrue);\n            native_adreno_metal_diag.grants=native_adreno_metal_diag.grants+1;\n        }\n        connection->setGlSurfaceOnly(owningTask);\n        *handler=connection;\n        return kIOReturnSuccess;\n    }\n' + '    if(type==NativeAdrenoHandoffOpenType) {\n',
         'publish_cpp PR36 newUserClient GL open types 0/0x20')
+    text = once(text,
+        '            core->setStatsSlot(row);\n',
+        '            core->setStatsSlot(row);\n'
+        '            core->setRenderServer(server);\n',
+        'publish_cpp setRenderServer (PR #37 Fix A)')
     text = once(text,
         '    g.lock=IOLockAlloc();\n'
         '    NativeAdrenoGpuPublished *service=new NativeAdrenoGpuPublished;\n'

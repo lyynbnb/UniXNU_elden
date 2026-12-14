@@ -69,8 +69,8 @@ namespace {
 
 using namespace pianowifi;
 
-constexpr uint32_t kL45ArenaBytes = 32u << 20;
-constexpr uint32_t kStaArenaBytes = 4u << 20;
+constexpr uint32_t kL45ArenaBytes = 64u << 20;
+constexpr uint32_t kStaArenaBytes = 16u << 20;
 constexpr uint32_t kFwTimeoutMs = 15000u;
 constexpr uint32_t kQmiTimeoutMs = 10000u;
 
@@ -167,12 +167,33 @@ static void bar_wr(void *, uint32_t off, uint32_t value)
     dsb_sy();
 }
 
+static constexpr uint32_t kWifiPerfWinCache = 1u << 3;
+static constexpr uint32_t kWifiPerfAspmDefer = 1u << 4;
+static constexpr uint32_t kWifiPerfDefault = 0x3fu;
+static uint32_t g_wifi_perf_flags = kWifiPerfDefault;
+static uint32_t g_chip_window_cached = 0xffffffffu;
+static uint64_t g_chip_window_hits = 0, g_chip_window_misses = 0;
+static uint64_t g_aspm_sample_ms = 0, g_last_dp_busy_ms = 0;
+static uint32_t g_prev_rx_frames = 0, g_prev_tx_frames = 0, g_prev_rx_bytes = 0, g_prev_tx_bytes = 0;
+
+static inline void chip_select_window(uint32_t address)
+{
+    const uint32_t win = kChipWindowEnable | ((address >> kChipWindowShift) & kChipWindowMask);
+    if ((g_wifi_perf_flags & kWifiPerfWinCache) != 0u && g_chip_window_cached == win) {
+        ++g_chip_window_hits;
+        return;
+    }
+    ++g_chip_window_misses;
+    bar_wr(nullptr, kChipWindowReg, win);
+    (void)bar_rd(nullptr, kChipWindowReg);
+    g_chip_window_cached = win;
+}
+
 static uint32_t chip_read(void *, uint32_t address)
 {
     if (g_mhi_wake.released || g_mhi_wake.inM2) (void)mhi_ensure_awake();
     if (address < kChipWindowStart) return bar_rd(nullptr, address);
-    bar_wr(nullptr, kChipWindowReg, kChipWindowEnable | ((address >> kChipWindowShift) & kChipWindowMask));
-    (void)bar_rd(nullptr, kChipWindowReg);
+    chip_select_window(address);
     return bar_rd(nullptr, kChipWindowStart + (address & kChipWindowRange));
 }
 
@@ -183,8 +204,7 @@ static void chip_write(void *, uint32_t address, uint32_t value)
         bar_wr(nullptr, address, value);
         return;
     }
-    bar_wr(nullptr, kChipWindowReg, kChipWindowEnable | ((address >> kChipWindowShift) & kChipWindowMask));
-    (void)bar_rd(nullptr, kChipWindowReg);
+    chip_select_window(address);
     bar_wr(nullptr, kChipWindowStart + (address & kChipWindowRange), value);
 }
 
@@ -341,6 +361,7 @@ __attribute__((noinline)) static bool mhi_ensure_awake()
         }
     };
     const bool ok = eldenwifi::mhiDeepPsEnsureAwake(g_mhi_wake, wio, eldenwifi::kMhiDeepPsWakeTimeoutMs);
+    g_chip_window_cached = 0xffffffffu;
     if (!ok) {
         l45_log(3, "ELDEN_WIFI_DEEP_PS mhi_wake_timeout state=%#x blocked=1 wakes=%u to=%u",
                 g_mhi_wake.lastState, g_mhi_wake.wakes, g_mhi_wake.wakeTimeouts);
@@ -944,17 +965,20 @@ __attribute__((noinline)) static void elden_wifi_aspm_stop(void)
     g_aspm_ep_id = 0u;
 }
 
-__attribute__((noinline)) static void elden_wifi_aspm_turn(int scr_off)
+__attribute__((noinline)) static void elden_wifi_aspm_turn(int scr_off, uint64_t t, bool dp_active)
 {
     if (g_aspm_mode == 0u && !g_aspm.applied) return;
-    if (g_aspm.applied) {
+    const bool defer = (g_wifi_perf_flags & kWifiPerfAspmDefer) != 0u;
+    if (g_aspm.applied && (!defer || t - g_aspm_sample_ms >= 100u)) {
+        g_aspm_sample_ms = t;
         uint32_t dbg0 = 0u;
         if (elden_aspm_root_rd(nullptr, eldenwifi::kAspmPortDebug0, &dbg0) == 0) {
             eldenwifi::aspmSample(g_aspm, dbg0);
         }
     }
     const bool ready = (nw_wifi_stats.stage >= 4);
-    const bool want = ready && ((g_aspm_mode == 1u) || (g_aspm_mode == 2u && scr_off != 0));
+    const bool recent_traffic = defer && scr_off == 0 && (dp_active || (g_last_dp_busy_ms != 0u && t - g_last_dp_busy_ms < 5000u));
+    const bool want = ready && !recent_traffic && ((g_aspm_mode == 1u) || (g_aspm_mode == 2u && scr_off != 0));
     if (!eldenwifi::aspmDue(g_aspm, want)) return;
     if (!g_aspm_root_exp || !g_aspm_ep_exp || !g_aspm_ep_id) {
         if (&elden_wifi_runtime_aspm_caps == nullptr ||
@@ -972,6 +996,7 @@ __attribute__((noinline)) static void elden_wifi_aspm_turn(int scr_off)
 
 void nw_wifi_stop(void)
 {
+    g_chip_window_cached = 0xffffffffu;
     elden_wifi_deep_ps_stop();
     elden_wifi_aspm_stop();
     if (g_portable_ready) {
@@ -1156,7 +1181,17 @@ int nw_wifi_start(const struct lx_platform *plat, const struct nw_board *board)
     }
     if (phy_wish > 2u) phy_wish = 2u;
     elden_wifi_station_set_phy(phy_wish);
-    l45_log(4, "ELDEN_WIFI_PHY init wish=%u", phy_wish);
+    g_wifi_perf_flags = kWifiPerfDefault;
+    if (&PE_parse_boot_argn != nullptr) {
+        (void)PE_parse_boot_argn("elden-wifi-perf", &g_wifi_perf_flags, sizeof(g_wifi_perf_flags));
+    }
+    g_chip_window_cached = 0xffffffffu;
+    g_chip_window_hits = 0;
+    g_chip_window_misses = 0;
+    g_aspm_sample_ms = 0;
+    g_last_dp_busy_ms = 0;
+    elden_wifi_station_set_perf_flags(g_wifi_perf_flags);
+    l45_log(4, "ELDEN_WIFI_PHY init wish=%u perf=0x%x", phy_wish, g_wifi_perf_flags);
     l45_log(4, "ELDEN_WIFI_DEEP_PS init mode=%u default=%u dtim=%u",
             g_deep_ps_mode, kEldenWifiDeepPsDefault, g_deep_ps_dtim);
     if (g_has_saved_events) elden_wifi_station_events(&g_saved_events);
@@ -1168,7 +1203,7 @@ int nw_wifi_start(const struct lx_platform *plat, const struct nw_board *board)
 int nw_wifi_step(void)
 {
     if (!g_started || !g_portable_ready) return 0;
-    if (g_has_saved_events) elden_wifi_station_events(&g_saved_events);
+    if (g_has_saved_events && nw_wifi_stats.stage < 4) elden_wifi_station_events(&g_saved_events);
     const int scr_off = (&elden_screen_off_state != nullptr)
         ? (int)(__atomic_load_n(&elden_screen_off_state, __ATOMIC_ACQUIRE) & 1u) : 0;
     elden_wifi_station_set_screen_off(scr_off);
@@ -1180,9 +1215,13 @@ int nw_wifi_step(void)
     const unsigned mhi_ev = pump_mhi(stop);
     const uint64_t t = now_ms();
     const int busy = elden_wifi_portable_tick(&g_consumer_tag, t, &g_port_status);
-    struct nw_wifi_status station = {};
-    elden_wifi_station_status(&station);
-    if (g_port_status.step == 629 && station.channels) nw_wifi_stats.stage = 4;
+    const bool dp_active = (busy > 0);
+    if (dp_active) g_last_dp_busy_ms = t;
+    if (nw_wifi_stats.stage < 4) {
+        struct nw_wifi_status station = {};
+        elden_wifi_station_status(&station);
+        if (g_port_status.step == 629 && station.channels) nw_wifi_stats.stage = 4;
+    }
     if (nw_wifi_stats.stage == 4 && !g_profile_loaded && g_plat && g_plat->fw_get) {
         const uint8_t *pdata = nullptr;
         size_t pbytes = 0;
@@ -1198,8 +1237,8 @@ int nw_wifi_step(void)
             for (size_t i = 0; i < sizeof(prof); ++i) vp[i] = 0;
         }
     }
-    elden_wifi_aspm_turn(scr_off);
-    elden_wifi_deep_ps_turn(scr_off, (busy || mhi_ev) ? 1 : 0, t);
+    elden_wifi_aspm_turn(scr_off, t, dp_active);
+    elden_wifi_deep_ps_turn(scr_off, (dp_active || mhi_ev) ? 1 : 0, t);
     nw_wifi_stats.bss_seen = g_port_status.bss;
     nw_wifi_stats.last_err = g_port_status.error;
     if (t - g_last_report_ms >= 1000u) {
@@ -1223,6 +1262,18 @@ int nw_wifi_step(void)
         elden_wifi_station_phy_info(&phy_kind, &phy_mode, &phy_bw, &phy_center);
         l45_log(4, "ELDEN_WIFI_PHY_STAT kind=%u mode=%u bw=%uMHz center=%u",
                 phy_kind, phy_mode, phy_bw, phy_center);
+        struct EldenWifiPerfStats ps = {};
+        elden_wifi_station_perf_counters(&ps);
+        const uint32_t d_rx_pkts = st.rx_frames - g_prev_rx_frames;
+        const uint32_t d_tx_pkts = st.tx_frames - g_prev_tx_frames;
+        const uint32_t d_rx_mbps = ((ps.rx_bytes - g_prev_rx_bytes) * 8u) / 1000000u;
+        const uint32_t d_tx_mbps = ((ps.tx_bytes - g_prev_tx_bytes) * 8u) / 1000000u;
+        g_prev_rx_frames = st.rx_frames; g_prev_tx_frames = st.tx_frames;
+        g_prev_rx_bytes = ps.rx_bytes; g_prev_tx_bytes = ps.tx_bytes;
+        l45_log(4, "ELDEN_WIFI_PERF_STAT flags=0x%x rx=%upps/%uMbps tx=%upps/%uMbps ba_win=%u addba=%u/%u delba=%u drop_nb=%u/%u/%u win_hit=%llu/%llu",
+                ps.perf_flags, d_rx_pkts, d_rx_mbps, d_tx_pkts, d_tx_mbps, ps.max_ba_win,
+                ps.addba_rx, ps.addba_resp_tx, ps.delba_rx, ps.tx_no_buf, ps.tx_ring_full, ps.tx_queue_full,
+                (unsigned long long)g_chip_window_hits, (unsigned long long)g_chip_window_misses);
         if (g_aspm_mode != 0u || g_aspm.applied || g_aspm.failures) {
             l45_log(4, "ELDEN_WIFI_ASPM_STAT mode=%u applied=%u blocked=%u ltssm=0x%02x samples=%llu l1=%llu l0=%llu other=%llu",
                     g_aspm_mode, g_aspm.applied, g_aspm.blocked, g_aspm.lastLtssm,
@@ -1236,7 +1287,7 @@ int nw_wifi_step(void)
                     g_l1ss.applied, g_l1ss.blocked, g_l1ss.enabledBits);
         }
     }
-    return (busy || mhi_ev) ? 1 : 0;
+    return (dp_active || mhi_ev) ? 1 : 0;
 }
 
 }  // extern "C"

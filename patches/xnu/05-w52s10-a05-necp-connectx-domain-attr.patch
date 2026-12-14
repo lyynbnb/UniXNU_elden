@@ -1,0 +1,56 @@
+diff --git a/bsd/kern/uipc_socket.c b/bsd/kern/uipc_socket.c
+--- a/bsd/kern/uipc_socket.c
++++ b/bsd/kern/uipc_socket.c
+@@ -1655,6 +1655,20 @@
+  *	<pru_connect>:EPERM		Operation not permitted
+  *	<sf_connect_out>:???		[anything a filter writer might set]
+  */
++static bool
++elden_necp_domain_guard_enabled(void)
++{
++	static int cached = -1;
++	int val = __atomic_load_n(&cached, __ATOMIC_RELAXED);
++	if (val < 0) {
++		uint32_t arg = 1;
++		PE_parse_boot_argn("elden-necp-domain-guard", &arg, sizeof(arg));
++		val = (arg != 0) ? 1 : 0;
++		__atomic_store_n(&cached, val, __ATOMIC_RELAXED);
++	}
++	return val != 0;
++}
++
+ int
+ soconnectlock(struct socket *so, struct sockaddr *nam, int dolock)
+ {
+@@ -1718,8 +1732,13 @@
+ 				if (metadata.flags & SO_TRACKER_ATTRIBUTE_FLAGS_APP_APPROVED) {
+ 					so->so_flags1 |= SOF1_APPROVED_APP_DOMAIN;
+ 				}
+-				if (necp_set_socket_domain_attributes(so, metadata.domain, metadata.domain_owner)) {
+-					printf("connect() - failed necp_set_socket_domain_attributes");
++				if (!elden_necp_domain_guard_enabled() ||
++				    (metadata.domain[0] != '\0' &&
++				    (!(so->so_flags1 & SOF1_KNOWN_TRACKER) ||
++				    metadata.domain_owner[0] != '\0'))) {
++					if (necp_set_socket_domain_attributes(so, metadata.domain, metadata.domain_owner)) {
++						printf("connect() - failed necp_set_socket_domain_attributes\n");
++					}
+ 				}
+ 			}
+ 		}
+@@ -1842,8 +1861,13 @@
+ 				if (metadata.flags & SO_TRACKER_ATTRIBUTE_FLAGS_APP_APPROVED) {
+ 					so->so_flags1 |= SOF1_APPROVED_APP_DOMAIN;
+ 				}
+-				if (necp_set_socket_domain_attributes(so, metadata.domain, metadata.domain_owner)) {
+-					printf("connectx() - failed necp_set_socket_domain_attributes");
++				if (!elden_necp_domain_guard_enabled() ||
++				    (metadata.domain[0] != '\0' &&
++				    (!(so->so_flags1 & SOF1_KNOWN_TRACKER) ||
++				    metadata.domain_owner[0] != '\0'))) {
++					if (necp_set_socket_domain_attributes(so, metadata.domain, metadata.domain_owner)) {
++						printf("connectx() - failed necp_set_socket_domain_attributes\n");
++					}
+ 				}
+ 			}
+ 		}

@@ -208,6 +208,13 @@ static __attribute__((noinline)) void initIfEnabled() {
     }
 }
 
+static __attribute__((noinline)) bool voteForRefresh(uint32_t vtotal, uint32_t hz) {
+    if (!gMm0.mm0Enabled || !ensureMapped()) return false;
+    const uint32_t prevFails = gMm0.failCount;
+    voteKBps(scanoutAvgKBps(vtotal, hz), kMm0PeakKBps);
+    return gMm0.failCount == prevFails && gMm0.voteCount != 0u;
+}
+
 static __attribute__((noinline)) void onDisplayOff(bool scanoutStopped) {
     if (!gMm0.mm0Enabled) return;
     if (scanoutStopped) {

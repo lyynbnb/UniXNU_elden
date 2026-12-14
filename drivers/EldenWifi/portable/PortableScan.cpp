@@ -37,7 +37,7 @@ extern "C" int elden_wifi_portable_prepare(const EldenPortableIo *io,void *cpu,
     if(!elden_wifi_portable_requested())return -95;
     if(used)return -16;
     if(!io||!io->owner||!io->read||!io->write||!cpu||!mac||
-       bytes!=(4u<<20)||((uintptr_t)cpu&4095)||!bus||(bus&(bytes-1))||
+       (bytes!=(4u<<20)&&bytes!=(16u<<20))||((uintptr_t)cpu&4095)||!bus||(bus&(bytes-1))||
        bus>UINT32_MAX-(uint64_t)bytes+1||!wmiMacUsable(mac))return -22;
     used=1;owner_io=*io;
     arenaInit(arena,(uint8_t *)cpu,bus,bytes);
