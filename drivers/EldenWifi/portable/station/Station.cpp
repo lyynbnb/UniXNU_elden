@@ -612,7 +612,9 @@ extern "C" void elden_wifi_station_perf_counters(EldenWifiPerfStats *out){
     for(uint32_t t=0;t<Sta::kStaBaTids;++t)if(sta.baActiveWin[t]>max_win)max_win=sta.baActiveWin[t];
     *out={wifi_perf_flags,sta.baAddbaRx,sta.baAddbaRespTx,sta.baDelbaRx,max_win,
           dp.st.txNoBuffer,dp.st.txRingFull,tx_queue.full,dp.st.rxRecycleFull,dp.st.rxMulti,
-          dp.st.rxBytes,dp.st.txBytes};
+          dp.st.rxBytes,dp.st.txBytes,
+          dp.st.rxRecycled,dp.st.rxLinkDesc,dp.st.excEntries,dp.st.excLinks,dp.st.relEntries,
+          htt.refillTaken,htt.refillPosted};
 }
 extern "C" void elden_wifi_station_set_ps_config(int mode,uint32_t inactivity_ms){
     if(!port.context)return;

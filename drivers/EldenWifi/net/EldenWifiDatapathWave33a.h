@@ -114,12 +114,16 @@ typedef struct {
 /* Wave 52-S12: Lock-free cross-driver coex exports read by EldenBluetooth via weak_import. */
 extern volatile uint32_t elden_wifi_active_2g_freq_mhz;
 extern volatile uint32_t elden_wifi_coex_eapol_active;
+/* Wave 52-S13: Lock-free BTCOEX state updated by 21H461 Apple80211 IOCTLs (102/104/255/256). */
+extern volatile uint32_t elden_wifi_btcoex_flags;
+extern volatile uint32_t elden_wifi_bt_power;
 
 void elden_btcoex_arb_init(EldenWifiBtcoexArb *a, uint64_t now_us);
 bool elden_btcoex_arb_submit_tx(EldenWifiBtcoexArb *a, EldenWifiPktClass cls, uint64_t now_us);
 void elden_btcoex_arb_on_wbm_reclaim(EldenWifiBtcoexArb *a, uint32_t count, bool eapol_done, uint64_t now_us);
 bool elden_btcoex_arb_check_wbm_stall(EldenWifiBtcoexArb *a, uint64_t now_us);
 void elden_btcoex_arb_set_wifi_freq(uint32_t freq_mhz);
+void elden_btcoex_arb_set_bt_state(EldenWifiBtcoexArb *a, uint32_t bt_flags, uint32_t bt_power);
 EldenWifiPktClass elden_wifi_classify_eth_frame(const uint8_t *eth, size_t len);
 
 #ifdef __cplusplus

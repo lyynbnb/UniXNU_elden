@@ -156,10 +156,30 @@ uint32_t elden_wifi_coex_tx_duty_pct(EldenCoexMode mode, bool bt_audio_active) {
 /* ---- AG-28 ---- */
 volatile uint32_t elden_wifi_active_2g_freq_mhz = 0U;
 volatile uint32_t elden_wifi_coex_eapol_active  = 0U;
+volatile uint32_t elden_wifi_btcoex_flags       = 0U;
+volatile uint32_t elden_wifi_bt_power           = 0U;
 
 void elden_btcoex_arb_set_wifi_freq(uint32_t freq_mhz) {
     const uint32_t f2g = (freq_mhz >= 2412U && freq_mhz <= 2472U) ? freq_mhz : 0U;
     __atomic_store_n(&elden_wifi_active_2g_freq_mhz, f2g, __ATOMIC_RELEASE);
+}
+
+void elden_btcoex_arb_set_bt_state(EldenWifiBtcoexArb *a, uint32_t bt_flags, uint32_t bt_power) {
+    const uint32_t pwr = bt_power ? 1U : 0U;
+    const uint32_t flg = pwr ? bt_flags : 0U;
+    __atomic_store_n(&elden_wifi_bt_power, pwr, __ATOMIC_RELEASE);
+    __atomic_store_n(&elden_wifi_btcoex_flags, flg, __ATOMIC_RELEASE);
+    if (a != NULL && !a->handshake_active) {
+        if (flg & 0x1U) {
+            a->ble_scan_duty_pct = 30U; /* BT SCO urgent */
+        } else if (flg & 0x2U) {
+            a->ble_scan_duty_pct = 60U; /* BT A2DP active */
+        } else if (flg & 0xCU) {
+            a->ble_scan_duty_pct = 80U; /* BT inquiry / paging */
+        } else {
+            a->ble_scan_duty_pct = 100U;
+        }
+    }
 }
 
 void elden_btcoex_arb_init(EldenWifiBtcoexArb *a, uint64_t now_us) {
