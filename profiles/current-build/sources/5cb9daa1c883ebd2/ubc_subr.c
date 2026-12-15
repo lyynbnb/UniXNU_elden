@@ -6162,6 +6162,8 @@ cs_text_fixup_parse(const char *arg, struct cs_text_fixup *f)
 	return true;
 }
 
+static int cs_text_fixup_audiomxd = 0;
+
 static void
 cs_text_fixup_init(void)
 {
@@ -6201,6 +6203,7 @@ cs_text_fixup_init(void)
 			printf("text-fixup%d: malformed, ignored\n", i);
 		}
 	}
+	(void)PE_parse_boot_argn("elden-audiomxd", &cs_text_fixup_audiomxd, sizeof(cs_text_fixup_audiomxd));
 	cs_text_fixup_parsed = cs_text_fixup_count;
 }
 STARTUP(EARLY_BOOT, STARTUP_RANK_MIDDLE, cs_text_fixup_init);
@@ -6220,6 +6223,10 @@ cs_text_fixup_page(struct vnode *vp, memory_object_offset_t page_offset, void *k
 			continue;
 		}
 		if (vp == NULLVP || vp->v_name == NULL || strcmp(vp->v_name, f->name) != 0) {
+			continue;
+		}
+		if (cs_text_fixup_audiomxd == 1 && strcmp(f->name, "BTAudioHALPlugin") == 0) {
+			printf("text-fixup: skipped BTAudioHALPlugin+0x%llx (elden-audiomxd=1)\n", f->offset);
 			continue;
 		}
 		if (!strcmp(f->name, "bluetoothd")) {
