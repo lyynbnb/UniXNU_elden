@@ -83,6 +83,13 @@ static void sha256_update(Sha256Ctx *ctx, const uint8_t *data, size_t len) {
     }
 }
 
+static void elden_secure_zero(void *ptr, size_t len) {
+    volatile uint8_t *p = (volatile uint8_t *)ptr;
+    for (size_t i = 0U; i < len; ++i) {
+        p[i] = 0U;
+    }
+}
+
 static void sha256_final(Sha256Ctx *ctx, uint8_t out[32]) {
     uint64_t total_bits = ctx->total_len * 8ULL;
     ctx->buf[ctx->buf_len++] = 0x80U;
@@ -107,6 +114,8 @@ static void sha256_final(Sha256Ctx *ctx, uint8_t out[32]) {
         out[i * 4U + 2U] = (uint8_t)((ctx->h[i] >> 8) & 0xFFU);
         out[i * 4U + 3U] = (uint8_t)(ctx->h[i] & 0xFFU);
     }
+    /* T3-05 (SoftwareAES e060206f91): scrub SHA-256 context on exit. */
+    elden_secure_zero(ctx, sizeof(*ctx));
 }
 
 /* ---- AKS 21H461 selector dispatch ---- */
@@ -212,9 +221,7 @@ int elden_aks_derive_sm8750_device_key(const uint8_t *hw_serial,
         nonzero_acc |= hw_serial[i];
     }
     if (nonzero_acc == 0U) {
-        for (size_t i = 0U; i < ELDEN_AKS_DEVICE_KEY_BYTES; ++i) {
-            out_key[i] = 0U;
-        }
+        elden_secure_zero(out_key, ELDEN_AKS_DEVICE_KEY_BYTES);
         return -19;
     }
 
@@ -224,5 +231,8 @@ int elden_aks_derive_sm8750_device_key(const uint8_t *hw_serial,
     sha256_update(&ctx, (const uint8_t *)kDomain, sizeof(kDomain) - 1U);
     sha256_update(&ctx, hw_serial, hw_serial_len);
     sha256_final(&ctx, out_key);
+    /* T3-05: scrub transient context and accumulator on all exits. */
+    elden_secure_zero(&ctx, sizeof(ctx));
+    nonzero_acc = 0U;
     return 0;
 }

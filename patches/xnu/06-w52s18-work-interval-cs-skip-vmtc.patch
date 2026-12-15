@@ -1,0 +1,162 @@
+diff --git a/bsd/kern/sys_work_interval.c b/bsd/kern/sys_work_interval.c
+--- a/bsd/kern/sys_work_interval.c
++++ b/bsd/kern/sys_work_interval.c
+@@ -35,6 +35,33 @@
+ #include <kern/thread.h>
+ #include <kern/task.h>
+ #include <kern/work_interval.h>
++#include <pexpert/pexpert.h>
++
++/*
++ * Wave 52-S18 P0-1 (ios-on-switch-lmao 89ca55eaa / d79bfc1b8):
++ * libsystem_kernel private ops 6/7/8 called by audiomxd HALS_IOThread (~48 Hz).
++ * Default active (+0 B default boot-args); rollback fuse: elden-work-interval=0.
++ */
++#define WORK_INTERVAL_OPERATION_INSTANCE_START  0x00000006
++#define WORK_INTERVAL_OPERATION_INSTANCE_UPDATE 0x00000007
++#define WORK_INTERVAL_OPERATION_INSTANCE_FINISH 0x00000008
++
++extern kern_return_t
++kern_work_interval_instance_check(thread_t thread, uint64_t work_interval_id);
++
++static bool
++elden_work_interval_instance_enabled(void)
++{
++	static int cached = -1;
++	int val = __atomic_load_n(&cached, __ATOMIC_RELAXED);
++	if (val < 0) {
++		uint32_t arg = 1;
++		(void)PE_parse_boot_argn("elden-work-interval", &arg, sizeof(arg));
++		val = (arg != 0) ? 1 : 0;
++		__atomic_store_n(&cached, val, __ATOMIC_RELAXED);
++	}
++	return val != 0;
++}
+ 
+ #include <libkern/libkern.h>
+ 
+@@ -282,6 +309,20 @@
+ 		}
+ 
+ 		break;
++	case WORK_INTERVAL_OPERATION_INSTANCE_START:
++	case WORK_INTERVAL_OPERATION_INSTANCE_UPDATE:
++	case WORK_INTERVAL_OPERATION_INSTANCE_FINISH:
++		if (!elden_work_interval_instance_enabled()) {
++			return ENOTSUP;
++		}
++		if (uap->arg == USER_ADDR_NULL || uap->work_interval_id == 0) {
++			return EINVAL;
++		}
++		kret = kern_work_interval_instance_check(current_thread(), uap->work_interval_id);
++		if (kret != KERN_SUCCESS) {
++			return EINVAL;
++		}
++		break;
+ 
+ 	default:
+ 		return ENOTSUP;
+diff --git a/osfmk/kern/work_interval.h b/osfmk/kern/work_interval.h
+--- a/osfmk/kern/work_interval.h
++++ b/osfmk/kern/work_interval.h
+@@ -97,6 +97,8 @@
+ extern kern_return_t
+ kern_work_interval_notify(thread_t thread, struct kern_work_interval_args* kwi_args);
+ extern kern_return_t
++kern_work_interval_instance_check(thread_t thread, uint64_t work_interval_id);
++extern kern_return_t
+ kern_work_interval_set_name(mach_port_name_t port_name, char *name, size_t len);
+ extern kern_return_t
+ kern_work_interval_set_workload_id(mach_port_name_t port_name,
+diff --git a/osfmk/kern/work_interval.c b/osfmk/kern/work_interval.c
+--- a/osfmk/kern/work_interval.c
++++ b/osfmk/kern/work_interval.c
+@@ -1078,6 +1078,30 @@
+ 	return KERN_SUCCESS;
+ }
+ 
++/*
++ * Wave 52-S18 P0-1 (ios-on-switch-lmao 89ca55eaa): validate caller joined
++ * work_interval_id and matches creator task; return KERN_SUCCESS leaving
++ * user instance ID=0 (legacy perfcontroller path in libsystem_kernel).
++ */
++kern_return_t
++kern_work_interval_instance_check(thread_t thread, uint64_t work_interval_id)
++{
++	assert(thread == current_thread());
++
++	struct work_interval *work_interval = thread->th_work_interval;
++	if (work_interval == NULL || work_interval->wi_id != work_interval_id) {
++		return KERN_INVALID_ARGUMENT;
++	}
++
++	task_t task = current_task();
++	if (work_interval->wi_creator_uniqueid != get_task_uniqueid(task) ||
++	    work_interval->wi_creator_pidversion != get_task_version(task)) {
++		return KERN_INVALID_ARGUMENT;
++	}
++
++	return KERN_SUCCESS;
++}
++
+ /* Start at 1, 0 is not a valid work interval ID */
+ static _Atomic uint64_t unique_work_interval_id = 1;
+ 
+diff --git a/bsd/kern/kern_codesigning.c b/bsd/kern/kern_codesigning.c
+--- a/bsd/kern/kern_codesigning.c
++++ b/bsd/kern/kern_codesigning.c
+@@ -144,6 +144,18 @@
+ 	config |= CS_CONFIG_LOCAL_SIGNING;
+ 	config |= CS_CONFIG_OOP_JIT;
+ 
++	/*
++	 * Wave 52-S18 P0-4 (ios-on-switch-lmao 7a2c1fd13, opt-in):
++	 * elden-cs-skip=1 (default 0, +0 B default boot-args) sets
++	 * CS_CONFIG_INTEGRITY_SKIP to skip per-4K-page SHA-256 hashing on
++	 * large 3rd-party binaries while preserving load-time CDHash checks.
++	 */
++	uint32_t elden_cs_skip = 0;
++	(void)PE_parse_boot_argn("elden-cs-skip", &elden_cs_skip, sizeof(elden_cs_skip));
++	if (elden_cs_skip == 1) {
++		config |= CS_CONFIG_INTEGRITY_SKIP;
++	}
++
+ #if CODE_SIGNING_MONITOR
+ 	/* Mark the code signing monitor as enabled if required */
+ 	if (csm_enabled() == true) {
+diff --git a/osfmk/vm/vm_fault.c b/osfmk/vm/vm_fault.c
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -8317,6 +8317,7 @@
+ 	vm_map_t               real_map = NULL;
+ 	vm_prot_t              prot;
+ 	vm_object_t            shadow;
++	unsigned int           restarts = 0;
+ 
+ 	/*
+ 	 * Find the object/offset for the given location/map.
+@@ -8352,6 +8353,10 @@
+ 		if (page != NULL) {
+ 			/* restart the lookup */
+ 			if (page->vmp_restart) {
++				if (++restarts > 32) {
++					kr = KERN_FAILURE;
++					goto done;
++				}
+ 				vm_object_unlock(object);
+ 				goto restart;
+ 			}
+@@ -8360,7 +8365,12 @@
+ 			 * If this page is busy, we need to wait for it.
+ 			 */
+ 			if (page->vmp_busy) {
+-				PAGE_SLEEP(object, page, TRUE);
++				/* Wave 52-S18 P1-1: aborted threads (SIGKILL/Jetsam) return THREAD_INTERRUPTED. */
++				wait_result_t wait_result = PAGE_SLEEP(object, page, TRUE);
++				if (wait_result != THREAD_AWAKENED || ++restarts > 32) {
++					kr = KERN_FAILURE;
++					goto done;
++				}
+ 				vm_object_unlock(object);
+ 				goto restart;
+ 			}
