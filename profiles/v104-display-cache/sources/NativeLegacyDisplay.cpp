@@ -220,6 +220,15 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         }
         if(&elden_touch_screen_state_changed)elden_touch_screen_state_changed();
     }
+    void clearBootSplashBlack() {
+        PE_Video blank={};
+        if(!bootMapping || PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress()) return;
+        const uint64_t pw=blank.v_width;
+        const uint64_t ph=blank.v_height;
+        if(!native_legacy_surface_bounds(pw,ph,blank.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) return;
+        (void)native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),
+            bootMapping->getLength(),blank.v_rowBytes,pw,ph,0xff000000U);
+    }
     void notifyBacklightDisplay(bool on) {
         if(!on && !hasPresentedFrame)return;
         updateScreenPowerState(on);
@@ -248,6 +257,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             return;
         }
         if(!on) {
+            clearBootSplashBlack();
             if(elden_dpu_direct::isActive())elden_dpu_direct::revertToSplash("backlight_off");
             presentIsRotRing=false;presentRotRingSlot=0;
         }
@@ -1171,6 +1181,7 @@ public:
             cancelWakeBacklightTimer();
             updateScreenPowerState(false);
             if(dispPacingReady)(void)elden_disp_flip_suspend(&dispFlipFsm);
+            clearBootSplashBlack();
             elden_dpu_direct::revertToSplash("power_off");
             presentIsRotRing=false;presentRotRingSlot=0;
             dropSources();
