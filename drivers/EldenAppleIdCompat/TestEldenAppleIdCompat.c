@@ -9,6 +9,7 @@
 #include "EldenCompatInject.h"
 #include "EldenAksCompat.h"
 #include "EldenInstallPolicyCore.h"
+#include "EldenAppCodeEntitlements21H461.h"
 #include "../EldenDataCapacity/EldenEphemeralTmpPolicy.h"
 #include <assert.h>
 #include <stdio.h>
@@ -186,11 +187,91 @@ static void test_switch_install_policy_and_tmpfs_harvest(void) {
     CHECK((out_uuid[6] & 0xF0U) == 0x40U && (out_uuid[8] & 0xC0U) == 0x80U);
 }
 
+static void test_app_code_entitlements_allowlist_and_macho(void) {
+    /* Disjoint p_lflag bit & opt-in boot-arg contract */
+    CHECK((ELDEN_P_LAPP_CODE & ELDEN_P_LCOMPAT) == 0U);
+    CHECK(strcmp(ELDEN_APP_ENTITLEMENTS_BOOT_ARG, "elden-app-entitlements") == 0);
+    CHECK(elden_app_code_amfi_policy("AMFI") == true);
+    CHECK(elden_app_code_amfi_policy("Sandbox") == false);
+
+    /* Bundle container path scoping */
+    const char *hok = "/private/var/containers/Bundle/Application/11111111-2222-3333-4444-555555555555/HonorOfKings.app/HonorOfKings";
+    CHECK(elden_app_code_bundle_end(hok) == 96U);
+    CHECK(elden_app_code_bundle_end("/System/Library/CoreServices/SpringBoard.app/SpringBoard") == 0U);
+    CHECK(elden_app_code_bundle_end("/private/var/containers/Bundle/Application/../evil.app/bin") == 0U);
+    CHECK(elden_app_code_bundle_end("/private/var/containers/Bundle/Application/uuid/App.app/") == 0U);
+
+    /* Marker & metadata vnode attribute checks */
+    CHECK(elden_app_code_marker_valid(true, 0600U, 0ULL, 1ULL) == true);
+    CHECK(elden_app_code_marker_valid(true, 0644U, 0ULL, 1ULL) == false);
+    CHECK(elden_app_code_marker_valid(true, 0600U, 1ULL, 1ULL) == false);
+    CHECK(elden_app_code_marker_valid(true, 0600U, 0ULL, 2ULL) == false);
+    CHECK(elden_app_code_metadata_attr_valid(true, 0600U, 512ULL, 1ULL) == true);
+    CHECK(elden_app_code_metadata_attr_valid(true, 0600U, 0ULL, 1ULL) == false);
+    CHECK(elden_app_code_metadata_attr_valid(true, 0600U, 65537ULL, 1ULL) == false);
+
+    /* Keychain -34018 allowlist PASS */
+    CHECK(elden_app_code_capability_key_allowed("application-identifier") == 1);
+    CHECK(elden_app_code_capability_key_allowed("keychain-access-groups") == 1);
+    CHECK(elden_app_code_capability_key_allowed("com.apple.security.application-groups") == 1);
+    CHECK(elden_app_code_capability_key_allowed("com.apple.developer.team-identifier") == 1);
+    CHECK(elden_app_code_capability_key_allowed("aps-environment") == 1);
+    CHECK(elden_app_code_capability_key_allowed("inter-app-audio") == 1);
+
+    /* Security denylist BLOCK (platform-application / no-sandbox / allow-root / private / wildcards) */
+    CHECK(elden_app_code_capability_key_allowed("platform-application") == 0);
+    CHECK(elden_app_code_capability_key_allowed("no-sandbox") == 0);
+    CHECK(elden_app_code_capability_key_allowed("no-container") == 0);
+    CHECK(elden_app_code_capability_key_allowed("allow-root") == 0);
+    CHECK(elden_app_code_capability_key_allowed("get-task-allow") == 0);
+    CHECK(elden_app_code_capability_key_allowed("task_for_pid-allow") == 0);
+    CHECK(elden_app_code_capability_key_allowed("run-unsigned-code") == 0);
+    CHECK(elden_app_code_capability_key_allowed("dynamic-codesigning") == 0);
+    CHECK(elden_app_code_capability_key_allowed("skip-library-validation") == 0);
+    CHECK(elden_app_code_capability_key_allowed("allow-jit") == 0);
+    CHECK(elden_app_code_capability_key_allowed("com.apple.private.security.no-container") == 0);
+    CHECK(elden_app_code_capability_key_allowed("com.apple.developer.kernel.extended-virtual-addressing") == 0);
+    CHECK(elden_app_code_capability_key_allowed("com.apple.developer.no-sandbox") == 0);
+    CHECK(elden_app_code_capability_key_allowed("com.tencent.*") == 0);
+
+    /* Group / identity namespace isolation */
+    CHECK(elden_app_code_capability_group_allowed("TEAM123456.com.tencent.smoba") == 1);
+    CHECK(elden_app_code_capability_group_allowed("group.com.tencent.smoba") == 1);
+    CHECK(elden_app_code_capability_group_allowed("*") == 0);
+    CHECK(elden_app_code_capability_group_allowed("com.apple.security") == 0);
+    CHECK(elden_app_code_capability_group_allowed("group.com.apple.notes") == 0);
+    CHECK(elden_app_code_capability_group_allowed("systemgroup.com.apple.mobilegestalt") == 0);
+    CHECK(elden_app_code_capability_group_allowed("TEAM123456.com.apple.spoof") == 0);
+
+    /* 21H461 AMFI anchor/factory instruction matcher */
+    CHECK(elden_app_code_entry_match(elden_amfi_anchor_words_21h461, elden_amfi_anchor_words_21h461, 2U) == true);
+    CHECK(elden_app_code_entry_match(elden_amfi_factory_words_21h461, elden_amfi_factory_words_21h461, 8U) == true);
+    uint32_t bad_anchor[2] = {0xb4000140U, 0x00000000U};
+    CHECK(elden_app_code_entry_match(bad_anchor, elden_amfi_anchor_words_21h461, 2U) == false);
+
+    /* Minimal valid ARM64 Mach-O coverage (header 32 B + 1 LC_SEGMENT_64 72 B, executable) */
+    uint8_t macho[104];
+    memset(macho, 0, sizeof(macho));
+    macho[0] = 0xcf; macho[1] = 0xfa; macho[2] = 0xed; macho[3] = 0xfe; /* MH_MAGIC_64 */
+    macho[4] = 0x0c; macho[7] = 0x01;                                   /* CPU_TYPE_ARM64 */
+    macho[16] = 1;                                                      /* ncmds = 1 */
+    macho[20] = 72;                                                     /* sizeofcmds = 72 */
+    macho[32] = 0x19;                                                   /* LC_SEGMENT_64 */
+    macho[36] = 72;                                                     /* cmdsize = 72 */
+    macho[32 + 40] = 0x00; macho[32 + 41] = 0x10;                       /* fileoff = 0x1000 */
+    macho[32 + 48] = 0x00; macho[32 + 49] = 0x40;                       /* filesize = 0x4000 */
+    macho[32 + 60] = 0x05;                                              /* initprot = R|X (bit 2 = X) */
+    uint64_t cov = 0ULL;
+    CHECK(elden_app_code_macho_coverage(macho, sizeof(macho), 0x8000ULL, &cov) == true);
+    CHECK(cov == 0x5000ULL);
+}
+
 int main(void) {
     test_compat_inject_whitelist_and_killswitches();
     test_amfi_syscall90_and_fencrypted_strip();
     test_aks_21h461_selectors_and_dmca_device_key();
     test_switch_install_policy_and_tmpfs_harvest();
+    test_app_code_entitlements_allowlist_and_macho();
     printf("AppleID/Activation/AKS/CompatInject/InstallPolicy host tests: %u checks passed (0 failures)\n", g_checks);
     return 0;
 }

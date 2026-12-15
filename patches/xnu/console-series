@@ -10,3 +10,4 @@ elden-user-trap-observer.patch
 01-boot-uitrace-diag-xnu-sleh.patch
 02-elden-kdp-resume-21h461.patch
 05-w52s10-a05-necp-connectx-domain-attr.patch
+06-w52s18-work-interval-cs-skip-vmtc.patch

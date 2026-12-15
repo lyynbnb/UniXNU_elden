@@ -4,8 +4,12 @@
 //   - Default elden-audio=0: zero overhead (probe/boot_init returns 0 immediately).
 //   - elden-audio=1: read-only survey of Wave 36 SMMU ADSP 4/4 bypass + CDSP
 //     0x9da00000 WC carveout contract + EldenAudioSafetyGate (-30 dB / audio_out=0).
-//   - elden-audio=2: Null-transport IOAudio2Device ("Speaker" stereo 48 kHz S16,
-//     "Mic" mono 48 kHz S16) runtime-reparented under 21H461 IOAudio2Family
+//   - elden-audio=2: Null-transport IOAudio2Device ("Speaker" stereo 48 kHz S16
+//     with silent 2-ch TapStream 'taps'=1 + "Hawking" mono 48 kHz S16 silent
+//     input 'phki') runtime-reparented under 21H461 IOAudio2Family
+//     NOTE (CoreAudio 19.2 MHz vs 24 MHz host clock): framesToAbsolute() uses
+//     XNU's true 19.2 MHz SM8750P arch timer; 21H461 audiomxd hardcodes 24 MHz
+//     in AudioGetHostClockFrequency() (1.25x ratio on non-Apple SoCs).
 //     (IOAudio2Device -> IOService, IOAudio2DeviceUserClient -> IOUserClient),
 //     with elden_audio_gate_process_frame() welded in null_play() (forced mute,
 //     audio_out=0, 0 AW88461 I2C writes).
@@ -63,11 +67,16 @@ enum : uint32_t {
     OutputChannels     = ELDEN_AUDIO_OUTPUT_CHANNELS,
     InputChannels      = ELDEN_AUDIO_INPUT_CHANNELS,
     StreamID           = 1u,
+    TapStreamID        = 2u,
+    ClockDomainSpeaker = 1u,
+    ClockDomainHawking = 3u,          /* Distinct non-zero domain for Hawking input */
     TransportBuiltIn   = 0x626c746eu, /* 'bltn' */
     FormatLinearPCM    = 0x6c70636du, /* 'lpcm' */
     FlagsS16           = 0x4u | 0x8u, /* signed integer, packed, little-endian */
     TerminalSpeaker    = 0x73706b72u, /* 'spkr' */
     TerminalMicrophone = 0x6d696372u, /* 'micr' */
+    TerminalTap        = 0x74617073u, /* 'taps' */
+    PortHawking        = 0x70686b69u, /* 'phki' */
     StatusType         = 0u,
     StreamMemory       = 0x10000000u,
     ControlVolume      = ELDEN_AUDIO_CTRL_ID_VOLUME,
@@ -164,8 +173,8 @@ static OSDictionary *makeFormat(uint32_t channels) {
     return f;
 }
 
-static OSArray *makeStreams(uint32_t id, uint32_t channels, uint32_t terminal) {
-    OSDictionary *stream = OSDictionary::withCapacity(8);
+static OSArray *makeStreams(uint32_t id, uint32_t channels, uint32_t terminal, bool isTap = false) {
+    OSDictionary *stream = OSDictionary::withCapacity(12);
     OSDictionary *current = makeFormat(channels);
     OSDictionary *range = makeFormat(channels);
     OSArray *available = OSArray::withCapacity(1);
@@ -178,6 +187,11 @@ static OSArray *makeStreams(uint32_t id, uint32_t channels, uint32_t terminal) {
         setNumber(stream, "starting channel", 1u);
         setNumber(stream, "latency", 0u);
         setNumber(stream, "terminal type", terminal);
+        setNumber(stream, "taps", isTap ? 1u : 0u);
+        if (isTap) {
+            setBool(stream, "is tap", true);
+            setBool(stream, "tap stream", true);
+        }
         stream->setObject("current format", current);
         stream->setObject("available formats", available);
         list->setObject(stream);
@@ -269,6 +283,7 @@ public:
     const char *uid = nullptr;
     IOBufferMemoryDescriptor *statusMemory = nullptr;
     IOBufferMemoryDescriptor *ring = nullptr;
+    IOBufferMemoryDescriptor *tapRing = nullptr; /* Silent 2-ch TapStream ring for Speaker */
     IOLock *lock = nullptr;
     thread_t engine = nullptr;
     bool running = false;
@@ -326,15 +341,21 @@ bool EldenAudioDevice::initRole(bool input, const char *deviceUID) {
     statusMemory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kSharedMemOpts, page_size, page_size);
     ring = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kSharedMemOpts,
                                                        RingFrames * 2u * channels(), page_size);
-    if (!lock || !statusMemory || !ring) return false;
+    if (!isInput) {
+        tapRing = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kSharedMemOpts,
+                                                              RingFrames * 2u * OutputChannels, page_size);
+    }
+    if (!lock || !statusMemory || !ring || (!isInput && !tapRing)) return false;
     bzero(statusMemory->getBytesNoCopy(), page_size);
     bzero(ring->getBytesNoCopy(), ring->getLength());
+    if (tapRing) bzero(tapRing->getBytesNoCopy(), tapRing->getLength());
     return true;
 }
 
 void EldenAudioDevice::free() {
     OSSafeReleaseNULL(statusMemory);
     OSSafeReleaseNULL(ring);
+    OSSafeReleaseNULL(tapRing);
     if (lock) {
         IOLockFree(lock);
         lock = nullptr;
@@ -360,7 +381,10 @@ void EldenAudioDevice::publish(IORegistryEntry *e) {
     e->setProperty("device manufacturer", "Apple Inc.");
     e->setProperty("model UID", uid);
     setNumber(e, "transport type", TransportBuiltIn);
-    setNumber(e, "clock domain", 1u);
+    setNumber(e, "clock domain", isInput ? ClockDomainHawking : ClockDomainSpeaker);
+    if (isInput) {
+        setNumber(e, "port type", PortHawking);
+    }
     const uint32_t outLat = EngineLatency + (gTransport ? gTransport->output_latency : 0u);
     const uint32_t inLat  = EngineLatency + (gTransport ? gTransport->input_latency : 0u);
     setNumber(e, "output latency", outLat);
@@ -380,9 +404,17 @@ void EldenAudioDevice::publish(IORegistryEntry *e) {
     e->setProperty("can be content default", kOSBooleanTrue);
     e->setProperty("can be default", kOSBooleanTrue);
     const char *streamKey = isInput ? "input streams" : "output streams";
-    if (OSArray *a = makeStreams(StreamID, channels(), isInput ? TerminalMicrophone : TerminalSpeaker)) {
+    if (OSArray *a = makeStreams(StreamID, channels(), isInput ? TerminalMicrophone : TerminalSpeaker, false)) {
         e->setProperty(streamKey, a);
         a->release();
+    }
+    if (!isInput) {
+        /* 21H461 VirtualAudio expanseEnabled requires a Speaker input TapStream ('taps'=1). */
+        if (OSArray *tap = makeStreams(TapStreamID, OutputChannels, TerminalTap, true)) {
+            e->setProperty("input streams", tap);
+            tap->release();
+        }
+        setNumber(e, "taps", 1u);
     }
     if (OSArray *a = controls()) {
         e->setProperty("controls", a);
@@ -439,6 +471,7 @@ IOReturn EldenAudioDevice::setProperties(OSObject *properties) {
 IOMemoryDescriptor *EldenAudioDevice::memory(uint32_t type) {
     if (type == StatusType) return statusMemory;
     if (type == StreamMemory + StreamID) return ring;
+    if (!isInput && type == StreamMemory + TapStreamID) return tapRing;
     return nullptr;
 }
 
@@ -447,6 +480,7 @@ IOReturn EldenAudioDevice::startIO() {
     if (!running) {
         while (stopping) IOLockSleep(lock, &stopping, THREAD_UNINT);
         bzero(ring->getBytesNoCopy(), RingFrames * 2u * channels());
+        if (tapRing) bzero(tapRing->getBytesNoCopy(), tapRing->getLength());
         EngineStatus *s = status();
         startTime = mach_absolute_time();
         s->sampleTime = 0ull;
@@ -737,7 +771,8 @@ extern "C" int elden_audio_devices_attach(const EldenPcmTransport *transport) {
     }
     elden_audio_dev_stage = 3;
     const bool spk = publishEldenDevice(resources, false, "Speaker", "elden-audio-out");
-    const bool mic = publishEldenDevice(resources, true,  "Mic",     "elden-audio-in");
+    /* Wave 52-S18 P0-2: 21H461 J120 VirtualAudio expects "Hawking" (phki) for PlayAndRecord. */
+    const bool mic = publishEldenDevice(resources, true,  "Hawking", "elden-audio-in");
     if (!spk && !mic) { elden_audio_dev_stage = -3; return -1; }
     elden_audio_dev_stage = 4;
     return (spk ? 1 : 0) | (mic ? 2 : 0);
@@ -773,7 +808,7 @@ extern "C" int elden_audio_boot_init(EldenSmmuShared *smmu_shared) {
     }
 
     const int mask = elden_audio_devices_attach(elden_pcm_null());
-    IOLog("ELDEN_AUDIO stage=2 null_attach_mask=0x%x dev_stage=%d family_rc=%d audio_out=0 i2c_writes=0\n",
+    IOLog("ELDEN_AUDIO stage=2 null_attach_mask=0x%x dev_stage=%d family_rc=%d hawking_phki=1 speaker_taps=1 audio_out=0 i2c_writes=0\n",
           mask < 0 ? 0u : unsigned(mask), elden_audio_devices_stage(), elden_audio_dev_family_status);
     return mask > 0 ? 0 : -1;
 }
