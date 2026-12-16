@@ -1,6 +1,7 @@
-# Elden 全项目唯一权威路线图（PLAN）· 2026-12-01
+# Elden 全项目唯一权威路线图（PLAN）· 2026-12-17
 
 > **权威声明**：本文档（`D:\Desktop\Git\UniXNU_elden\docs\PLAN.md`）为 UniXNU Elden（Lenovo Y700 四代 `TB322FC` / `HA2A1PT2` / `SM8750`）全项目**唯一权威路线图**。两仓历史计划、旧版 GPU 路线图与逐轮过程稿均已归档至对应仓库 `docs/archive/`（主线旧快照见 [20261121/PLAN.md](archive/20261121/PLAN.md)）。
+> **2026-12-17 最新里程碑（`[H19]-110g-r2`，`main @ b50e556`）**：已完成 `C3-05` **110.00 GiB 无损 APFS Data**（`118 GB / 116.63 GB Available`）、**Wi-Fi 496 Mbps**、**蓝牙 + FreeArc A2DP 听音 + `0x2005/0x0c3f` 0.9s 秒连**、**120Hz AP501U 手写笔 / 165Hz 原生 DPU 双档**、**`elden-appregd` + LaunchServices/Poster 自动重扫**，并已首批吸收 **`nx789j-hakios-ios26`** 的 **SM8750 Oryon 内核五件套**（`FEAT_SSBS2`、`FEAT_TLBIRANGE`、`CTR_EL0` DIC/IDC、`bcopy_phys_internal`、`preheat_min_bytes=64KiB`、`PriorityHigh + 0-leeway` VSync）与 **`W51-S20`**（`backboardd` Compositor 对等 + 旋转纹理同步 + A830 `QCTDD11454083` / `r35b` / `dsb sy`）；后续 P1/节后路线纳入 `nx789j` 的 `ir3` 32-waves/`ldg.a`、GPU 3-line IO-Coherency 自检、Iris VPU 3.5 系统级 VideoToolbox 硬解硬编、USB-C DRD+xHCI、`redwood_metal_primer` 与独立分支 iPadOS 26 (`23G90`) 试验。
 
 ## 1. 全景移植进度条与缺口总账（13 大子系统）
 

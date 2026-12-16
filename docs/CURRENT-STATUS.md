@@ -1,5 +1,7 @@
-# Elden 当前状态 · 2026-12-01
+# Elden 当前状态 · 2026-12-17
 
+> **最新实机冠军（2026-12-17 凌晨）**：**`[H19]-110g-r2`**（`main @ b50e556` / WT `02e70b2`，`SESSION=d00dd764db4d91a9`，`SHA256=55aee518...`，AVB `1738713600/0`，`Prelink 30/30`，`0 FP/SIMD`）已在 `HA2A1PT2` 无人值守全绿通过并恢复 Stock Android 绿锁充电（`8b8e72da...`，`98% / 4445 mV / 23.3°C`）。
+> - **核心突破**：① **110.00 GiB 无损 APFS Data**（`118 GB / 116.63 GB Available`，`0 GPT` 修改，3/3 守卫放行 `2 GiB || 110 GiB`）+ **`ELDEN_LS_RESEED unlinked=1 migrate=1`** + **`ELDEN_POSTER_SNAP removed=16`** + 常驻 **`elden-appregd`**（`CDHash=2364612f...`，24 模块 TrustCache），实机 32 个 GPU 进程拉起 `FitnessWidget`/`MapKit.Snapshotter`/`MobileCal`/`WidgetRenderer_Defa`（24 帧渲染）；② **吸星 `nx789j-hakios-ios26` SM8750 Oryon 内核五件套**（`FEAT_SSBS2` 含 `SCTLR_DSSBS` + `S3_3_C4_C2_6`、`FEAT_TLBIRANGE` + `_gARM_FEAT_TLBIRANGE`、`CTR_EL0` DIC/IDC、`bcopy_phys_internal` 用户页防 `EFAULT`、`preheat_min_bytes=64KiB`、`PriorityHigh + 0-leeway` VSync）；③ **`CiscoMac W51-S20`**（`CDHash=40284c57...`：`backboardd` Compositor 对等 `RealtimeExecutor`/Ring 0/128 槽 LRU + 旋转纹理渲染前 hoist & `endEncoding` 立即刷出 & `_hasRotatedWrite` 同步等待 + A830 `QCTDD11454083` `PC_DGEN_RAST_CNTL` + `r35b` 零化 `SP_{HS,DS,GS}_BASE` + `dsb sy` 屏障）；④ **蓝牙 `0x2005/0x0c3f` 根治**（`stack init finished ms=945`，`client=1 ready=1 out=125 up=418 bad=0 fail=0`）+ **Wi-Fi `stage=714 port=1 keys=2`**（真人 Speedtest `433–496 Mbps`）+ **AP501U 120Hz 手写笔**；⑤ 全程 `0 wrc=- / 0 SMMU_FAULT / 0 panic / 0 ENOSPC`，`AW88461` 扬声器与双 `AW86937` 马达继续硬锁 `0/0`。详见实时交接棒 `_relay/ACTIVE-RELAY.md`。
 > **构建环境与路线入口**：`CiscoMac` 已恢复在线（单任务显式 `--jobs 1`），本机 WSL `Ubuntu-22.04` 继续作为 2 分钟增量重建与离线回退通道（见 [WSL 编译现状与手册](WSL-BUILD-STATUS.md)）。全项目唯一权威路线图见 [PLAN.md](PLAN.md)。
 > **全景进度条与缺口总账**：13 大子系统移植进度条、缺口总账、三台阶路线图与物理输出设备安全红线见 [PLAN.md § 1–3](PLAN.md#1-全景移植进度条与缺口总账13-大子系统)。
 
