@@ -294,6 +294,23 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         }
     }
     void completeWakeBacklightIfPending() {
+        if(backlightBlanked && !pendingWakeBacklight) {
+            /* H18e: blank_swap wake never hits setPowerState(1), so arm wake-settle
+             * on the first non-blank wake frame while keeping backlight OFF, and flip
+             * elden_screen_off_state=0 early so SensorPageNativeHid replays orientation
+             * before the backlight illuminates. */
+            uint32_t sf=3u;
+            (void)PE_parse_boot_argn("elden-wake-settle-frames",&sf,sizeof(sf));
+            if(sf>8u)sf=8u;
+            if(sf>0u) {
+                updateScreenPowerState(true);
+                pendingWakeBacklight=true;
+                wakeBacklightSettleFrames=static_cast<uint8_t>(sf);
+                if(wakeBacklightTimer)wakeBacklightTimer->setTimeoutMS(250);
+                IOLog("\nELDEN_DISPLAY wake_settle armed=1 frames=%u\n",sf);
+                return;
+            }
+        }
         if(pendingWakeBacklight) {
             if(wakeBacklightSettleFrames>0) {
                 --wakeBacklightSettleFrames;
@@ -301,6 +318,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             }
             cancelWakeBacklightTimer();
             ++wakeBacklightPresentCount;
+            IOLog("\nELDEN_DISPLAY wake_settle done=1 count=%llu\n",wakeBacklightPresentCount);
         }
         if(backlightBlanked)notifyBacklightDisplay(true);
     }
@@ -556,7 +574,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     void armVsync() {
         if(!vsyncTimer || vsyncArmed || !vsyncWanted())return;
         vsyncArmed=true;vsyncNext=mach_absolute_time()+vsyncInterval;
-        vsyncTimer->wakeAtTime(vsyncNext);native_legacy_vsync_observed(0,vsyncHz);
+        vsyncTimer->wakeAtTime(kIOTimeOptionsWithLeeway,vsyncNext,0);native_legacy_vsync_observed(0,vsyncHz);
     }
     static void vsyncFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->vsyncTick();}
     void vsyncTick() {
@@ -622,7 +640,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             logFenceStats("vsync");
             logPacingStats("vsync");
         }
-        vsyncArmed=true;vsyncTimer->wakeAtTime(vsyncNext);
+        vsyncArmed=true;vsyncTimer->wakeAtTime(kIOTimeOptionsWithLeeway,vsyncNext,0);
     }
     void startVsync() {
         unsigned hz=0;PE_parse_boot_argn("sheng-vsync",&hz,sizeof(hz));
@@ -630,7 +648,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         if(!hz || hz>240 || !primary || !bootMapping || vsyncTimer)return;
         IOWorkLoop *loop=getWorkLoop();
         if(!loop)return;
-        IOTimerEventSource *timer=IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::vsyncFired);
+        IOTimerEventSource *timer=IOTimerEventSource::timerEventSource(kIOTimerEventSourceOptionsPriorityHigh,this,&NativeLegacyDisplay::vsyncFired);
         if(!timer)return;
         if(loop->addEventSource(timer)!=kIOReturnSuccess){timer->release();return;}
         nanoseconds_to_absolutetime(1000000000ull/hz,&vsyncInterval);

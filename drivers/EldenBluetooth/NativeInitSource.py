@@ -21,9 +21,10 @@ def bridge(original):
     line=b'    if (!status && f[1] == PbEvtCommandComplete && opcode == PbOpErroneousData) stack_ready(b, now);'
     if original.count(line)!=1:raise ValueError('Readiness heuristic differs')
     replacement=(
-        b'    /* Native init completion or BLE/LE-ext scan completion (QcaBTType0) sets ready. */\n'
+        b'    /* Native init completion, post-init AFH/LE random-addr, or BLE/LE-ext scan (QcaBTType0) sets ready. */\n'
         b'    if (!status && f[1] == PbEvtCommandComplete &&\n'
         b'        (opcode == PbOpErroneousData || opcode == 0x2041u || opcode == 0x2042u ||\n'
-        b'         opcode == 0x200bu || opcode == 0x200cu)) stack_ready(b, now);'
+        b'         opcode == 0x200bu || opcode == 0x200cu ||\n'
+        b'         opcode == 0x2005u || opcode == 0x0c3fu)) stack_ready(b, now);'
     )
     return original.replace(line,replacement)
