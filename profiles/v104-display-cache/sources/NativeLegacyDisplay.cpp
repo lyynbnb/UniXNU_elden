@@ -196,6 +196,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     bool hasPresentedFrame=false;
     bool backlightBlanked=false;
     bool pendingWakeBacklight=false;
+    uint8_t wakeBacklightSettleFrames=0;
     IOTimerEventSource *wakeBacklightTimer=nullptr;
     uint64_t wakeBacklightPresentCount=0,wakeBacklightFallbackCount=0;
     void updateScreenPowerState(bool on) {
@@ -279,11 +280,13 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     }
     void cancelWakeBacklightTimer() {
         pendingWakeBacklight=false;
+        wakeBacklightSettleFrames=0;
         if(wakeBacklightTimer)wakeBacklightTimer->cancelTimeout();
     }
     void wakeBacklightTimeout() {
         if(!pendingWakeBacklight)return;
         pendingWakeBacklight=false;
+        wakeBacklightSettleFrames=0;
         if(backlightBlanked) {
             ++wakeBacklightFallbackCount;
             IOLog("\nELDEN_DISPLAY wake_backlight fallback=1 count=%llu\n",wakeBacklightFallbackCount);
@@ -292,6 +295,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     }
     void completeWakeBacklightIfPending() {
         if(pendingWakeBacklight) {
+            if(wakeBacklightSettleFrames>0) {
+                --wakeBacklightSettleFrames;
+                return;
+            }
             cancelWakeBacklightTimer();
             ++wakeBacklightPresentCount;
         }
@@ -1196,15 +1203,20 @@ public:
             elden_dpu_panel_sleep::onDisplayOn();
             elden_dpu_dark_vfp::onDisplayOn();
             elden_dpu_refresh165::onDisplayOn();
-            updateScreenPowerState(true);
-            if(dispPacingReady)elden_disp_flip_resume(&dispFlipFsm);
             elden_dpu::pcc::onDisplayWake();
             elden_dpu_direct::onDisplayWake();
+            updateScreenPowerState(true);
+            if(dispPacingReady)elden_disp_flip_resume(&dispFlipFsm);
             if(backlightBlanked) {
+                unsigned settle=2u;
+                (void)PE_parse_boot_argn("elden-wake-settle-frames",&settle,sizeof(settle));
+                if(settle>8u)settle=8u;
+                wakeBacklightSettleFrames=(uint8_t)settle;
                 if(wakeBacklightTimer) {
                     pendingWakeBacklight=true;
                     wakeBacklightTimer->setTimeoutMS(250);
                 } else {
+                    wakeBacklightSettleFrames=0;
                     notifyBacklightDisplay(true);
                 }
             }
@@ -1645,13 +1657,13 @@ public:
             // The swap retired when the client took it; its copy ending only releases the next frame. A failed copy loses this frame
             // (the next one takes the CPU copy).
             gpuRetired=false;
-            if(status==0){hasPresentedFrame=true;if(backlightBlanked)notifyBacklightDisplay(true);native_legacy_transfer_observed(kIOReturnSuccess,request,gpuLength);}
+            if(status==0){hasPresentedFrame=true;completeWakeBacklightIfPending();native_legacy_transfer_observed(kIOReturnSuccess,request,gpuLength);}
             else {native_legacy_early_failures=native_legacy_early_failures+1;native_legacy_gpu_fallback_observed(status);gpuBypass=true;}
             transferred=false;kickSwapQueue();return;
         }
         if(status==0) {
             hasPresentedFrame=true;
-            if(backlightBlanked)notifyBacklightDisplay(true);
+            completeWakeBacklightIfPending();
             native_legacy_transfer_observed(kIOReturnSuccess,request,gpuLength);
             finishTransfer(request,true);return;
         }

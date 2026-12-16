@@ -985,6 +985,13 @@ extern "C" int elden_motion_native_hid_packet(const EldenMotionSample *s) {
         int changed = elden_orient_update(&gOrientState, oq16[0], oq16[1], oq16[2], nowMs);
         auto *odev = __atomic_load_n(&gDevices[ELDEN_SENSOR_HID_ORIENT], __ATOMIC_ACQUIRE);
         if (odev && gOrientState.state > ELDEN_ORIENT_UNKNOWN && baseMs != 0) {
+            static bool gOrientWasScreenOff = false;
+            bool screenOffNow = (&elden_screen_off_state != nullptr) &&
+                ((__atomic_load_n(&elden_screen_off_state, __ATOMIC_ACQUIRE) & 1u) != 0u);
+            if (gOrientWasScreenOff && !screenOffNow) {
+                requestOrientReplay();
+            }
+            gOrientWasScreenOff = screenOffNow;
             bool delivered = __atomic_load_n(&gOrientDelivered, __ATOMIC_ACQUIRE) != 0;
             bool replayReq = __atomic_exchange_n(&gOrientReplayPending, 0u, __ATOMIC_ACQ_REL) != 0;
             if (changed > 0 || !delivered || replayReq) {

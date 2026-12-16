@@ -6075,7 +6075,7 @@ cs_validate_hash(
  * the original bytes match, so a different file or build is left alone.
  */
 #include <pexpert/device_tree.h>
-#define CS_TEXT_FIXUP_MAX 32
+#define CS_TEXT_FIXUP_MAX 96
 #define CS_TEXT_FIXUP_BYTES 16
 struct cs_text_fixup {
 	char            name[64];

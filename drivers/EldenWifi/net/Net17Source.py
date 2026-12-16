@@ -43,8 +43,17 @@ def source():
         'kDisassociate = 22, kHostApMode = 25, kSupportedChannels = 27,')
     text=replace(text,'kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,',
         'kDriverVersion = 43, kHardwareVersion = 44, kRsnIe = 46, kCountryCode = 51, kMcs = 57,')
+    text=replace(text,'extern "C" int sheng_kev_post(struct kev_msg *) __asm__("_kev_post_msg");',
+        'extern "C" int sheng_kev_post(struct kev_msg *) __asm__("_kev_post_msg");\n'
+        'extern "C" int elden_ifnet_set_link_quality(ifnet_t, int) __asm__("_ifnet_set_link_quality");\n'
+        'static inline int32_t clamp_rssi_dbm(int32_t raw) {\n'
+        '  if (raw >= 0 || raw < -127) return -55;\n'
+        '  if (raw > -50) return -50;\n'
+        '  if (raw < -95) return -95;\n'
+        '  return raw;\n'
+        '}')
     text=replace(text,'kCurrentNetwork = 103, kChannelsInfo = 207,',
-        'kBtCoexFlags = 102, kCurrentNetwork = 103, kBtPower = 104, kRssiBounds = 106, kPowerDebugInfo = 115, kChannelsInfo = 207,')
+        'kBtCoexFlags = 102, kCurrentNetwork = 103, kBtPower = 104, kRssiBounds = 106, kPowerDebugInfo = 115, kChannelsInfo = 207, kLqmSummary = 386,')
     text=replace(text,'kScanReqMultiple = 86, kScanCacheClear = 90,',
         'kScanReqMultiple = 86, kClearPmksaCache = 89, kScanCacheClear = 90,')
     text=replace(text,'kHwSupportedChannels = 254,',
@@ -176,31 +185,48 @@ struct NetCall {
     text=replace(text,'  if (!gIf || length < 14) return;',
         '  NetCall call; if (!gIf || !call.open || length < 14 || length > 65535) return;')
     text=replace(text,'void on_scan_done() {','void on_scan_done() { NetCall call;if(!call.open)return;')
-    text=replace(text,'void on_connect_done(int result) {','void on_connect_done(int result) {\n  NetCall call;if(!call.open)return;')
+    text=replace(text,'void on_connect_done(int result) {','static void post_lqm_snapshot(const nw_wifi_status *st);\nvoid on_connect_done(int result) {\n  NetCall call;if(!call.open)return;')
     text=replace(text,'  if (result == NW_RES_OK) { post_link(true); }',
         '  if (result == NW_RES_OK) { elden_wlan_fp_set_link(&gWlanFp, true); elden_wifi_tx_resume(&gWifiTxQueue); elden_btcoex_arb_on_wbm_reclaim(&gBtcoexArb, 1u, true, 0ULL); { nw_wifi_status cst = {}; nw_wifi_status_get(&cst); elden_btcoex_arb_set_wifi_freq(cst.freq_mhz); } post_link(true); }')
     text=replace(text,'  log(6, "wifi-net: join finished: module result %d", result);',
         '  { nw_wifi_status jst = {}; nw_wifi_status_get(&jst); log(6, "wifi-net: join finished: module result %d rssi %d", result, static_cast<int>(jst.signal_dbm)); }')
+    assert text.count('  sheng_kev_post(&msg);') == 2
+    text=text.replace('  sheng_kev_post(&msg);',
+        '  { const int kev_err = sheng_kev_post(&msg); if (kev_err != 0) log(4, "wifi-net: kev_post err=%d", kev_err); }')
+    text=replace(text,'union Out { uint8_t raw[5120]; channels_list chans; scan_result res; };',
+        'union Out { uint8_t raw[5632]; channels_list chans; scan_result res; };')
     text=replace(text,'    post_event(kEvLinkChanged, &ev, sizeof ev);\n  }\n}',
         '''    post_event(kEvLinkChanged, &ev, sizeof ev);
-    if (st.signal_dbm < 0 && st.signal_dbm >= -127) {
-      uint8_t lqm[0xb8] = {}; const int32_t rssi = st.signal_dbm; const int16_t noise = -95, snr = static_cast<int16_t>(rssi > -95 ? rssi + 95 : 0);
-      lqm[0] = 1; memcpy(lqm + 4, &rssi, 4); lqm[8] = 1; lqm[9] = lqm[10] = static_cast<uint8_t>(static_cast<int8_t>(st.signal_dbm));
-      lqm[0xb] = 1; memcpy(lqm + 0xc, &snr, 2); lqm[0xe] = 1; memcpy(lqm + 0x10, &noise, 2);
-      post_event(kEvRssiChanged, lqm, sizeof lqm);
-    }
+    post_lqm_snapshot(&st);
+  }
+}
+static void post_lqm_snapshot(const nw_wifi_status *st) {
+  if (!st || st->state != NW_STA_UP) return;
+  const int32_t rssi = clamp_rssi_dbm(static_cast<int32_t>(st->signal_dbm));
+  const int16_t noise = -95;
+  const int16_t snr = static_cast<int16_t>(rssi > -95 ? rssi + 95 : 0);
+  const uint32_t rate = st->freq_mhz >= 4900u ? 866000u : 144000u;
+  uint8_t lqm[0xb8] = {};
+  lqm[0] = 1; memcpy(lqm + 4, &rssi, 4);
+  lqm[8] = 1; lqm[9] = lqm[10] = static_cast<uint8_t>(static_cast<int8_t>(rssi));
+  lqm[0xb] = 1; memcpy(lqm + 0xc, &snr, 2);
+  lqm[0xe] = 1; memcpy(lqm + 0x10, &noise, 2);
+  lqm[0x12] = 1; lqm[0x13] = 5;
+  memcpy(lqm + 0x90, &rate, 4);
+  memcpy(lqm + 0x98, &rate, 4);
+  post_event(kEvRssiChanged, lqm, sizeof lqm);
+  if (gIf) {
+    const int if_lqm = (rssi >= -65) ? 100 : (rssi >= -80 ? 50 : 10);
+    (void)elden_ifnet_set_link_quality(gIf, if_lqm);
   }
 }
 void on_link_update(const nw_wifi_status *st) {
   NetCall call; if (!call.open) return;
   if (st) elden_btcoex_arb_set_wifi_freq(st->state == NW_STA_UP ? st->freq_mhz : 0u);
-  if (!st || st->state != NW_STA_UP || st->signal_dbm >= 0 || st->signal_dbm < -127) return;
-  uint8_t lqm[0xb8] = {}; const int32_t rssi = st->signal_dbm; const int16_t noise = -95, snr = static_cast<int16_t>(rssi > -95 ? rssi + 95 : 0);
-  lqm[0] = 1; memcpy(lqm + 4, &rssi, 4); lqm[8] = 1; lqm[9] = lqm[10] = static_cast<uint8_t>(static_cast<int8_t>(st->signal_dbm));
-  lqm[0xb] = 1; memcpy(lqm + 0xc, &snr, 2); lqm[0xe] = 1; memcpy(lqm + 0x10, &noise, 2);
-  post_event(kEvRssiChanged, lqm, sizeof lqm);
+  if (!st || st->state != NW_STA_UP) return;
+  post_lqm_snapshot(st);
 }''')
-    text=replace(text,'void on_link_lost(int reason) {','void on_link_lost(int reason) {\n  NetCall call;if(!call.open)return;\n  gAuthUpper = 0; gRsnIeLen = 0;\n  elden_btcoex_arb_set_wifi_freq(0u); elden_wlan_fp_set_link(&gWlanFp, false); (void)elden_wifi_tx_hold_and_purge(&gWifiTxQueue);')
+    text=replace(text,'void on_link_lost(int reason) {','void on_link_lost(int reason) {\n  NetCall call;if(!call.open)return;\n  gAuthUpper = 0; gRsnIeLen = 0;\n  if (gIf) (void)elden_ifnet_set_link_quality(gIf, -2);\n  elden_btcoex_arb_set_wifi_freq(0u); elden_wlan_fp_set_link(&gWlanFp, false); (void)elden_wifi_tx_hold_and_purge(&gWifiTxQueue);')
     text=replace(text,'  note_frame(eth, length, false);',
         '  note_frame(eth, length, false);')
     text=replace(text,
@@ -420,11 +446,21 @@ void on_link_update(const nw_wifi_status *st) {
         '    w[0] = 1; w[1] = 1; w[2] = 0; for (int i = 3; i < 13; i++) w[i] = v; return copy_out(rq, w, 13 * 4); }',
         '  case kRssi: case kNoise: {   // {version, radios, unit (0: dBm), per chain[4], aggregate, extension per chain[4], its aggregate}\n'
         '    if (type == kRssi && st.state < NW_STA_ASSOC) return ENOENT;\n'
-        '    const int32_t rssi_dbm = (st.signal_dbm < 0 && st.signal_dbm >= -127) ? static_cast<int32_t>(st.signal_dbm) : -55;\n'
+        '    const int32_t rssi_dbm = clamp_rssi_dbm(static_cast<int32_t>(st.signal_dbm));\n'
         '    const uint32_t v = static_cast<uint32_t>(type == kRssi ? rssi_dbm : -95);\n'
         '    w[0] = 1; w[1] = 1; w[2] = 0; for (int i = 3; i < 13; i++) w[i] = v; return copy_out(rq, w, 13 * 4); }\n'
         '  case kMcs: { if (st.state < NW_STA_ASSOC) return ENOENT; return answer_value(rq, 9u); }\n'
-        '  case kRssiBounds: { const uint32_t rb[4] = { 1u, static_cast<uint32_t>(-95), static_cast<uint32_t>(-50), static_cast<uint32_t>(-75) }; return copy_out(rq, rb, sizeof rb); }')
+        '  case kRssiBounds: { const uint32_t rb[4] = { 1u, static_cast<uint32_t>(-95), static_cast<uint32_t>(-50), static_cast<uint32_t>(-75) }; return copy_out(rq, rb, sizeof rb); }\n'
+        '  case kLqmSummary: {\n'
+        '    if (st.state < NW_STA_ASSOC) return ENOENT;\n'
+        '    memset(out.raw, 0, 5536);\n'
+        '    const int32_t cr = clamp_rssi_dbm(static_cast<int32_t>(st.signal_dbm));\n'
+        '    const uint8_t snr_b = static_cast<uint8_t>(cr > -95 ? (cr + 95) : 0);\n'
+        '    out.raw[0x00] = 5u; out.raw[0x01] = static_cast<uint8_t>(static_cast<int8_t>(cr)); out.raw[0x02] = snr_b;\n'
+        '    const uint32_t txf = static_cast<uint32_t>(gKindsOut.ip4 + gKindsOut.ip6 + gKindsOut.arp + gKindsOut.other + 1u);\n'
+        '    const uint32_t rxf = static_cast<uint32_t>(gRxFrames ? gRxFrames : 1u);\n'
+        '    memcpy(out.raw + 0x20, &txf, 4); memcpy(out.raw + 0x80, &rxf, 4); memcpy(out.raw + 0x90, &rxf, 4);\n'
+        '    return copy_out(rq, out.raw, 5536); }')
     text=replace(text,
         '  case kPhyMode: w[0] = 1; w[1] = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40; w[2] = st.state == NW_STA_UP ? 0x8 : 0; return copy_out(rq, w, 12);',
         '  case kPhyMode: w[0] = 1; w[1] = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80; w[2] = st.state == NW_STA_UP ? (st.freq_mhz >= 4900u ? 0x80u : 0x8u) : 0u; return copy_out(rq, w, 12);')
@@ -433,7 +469,7 @@ void on_link_update(const nw_wifi_status *st) {
         '  case kRate: return answer_value(rq, st.state == NW_STA_UP ? (st.freq_mhz >= 4900u ? 866u : 144u) : 0u);')
     text=replace(text,
         '    for (int i = 0; i < count; i++) if (!nw_wifi_bss_get(i, &b) && !memcmp(b.bssid, st.bssid, 6)) { fill_result(out.res, b); return copy_out(rq, &out.res, sizeof out.res); }',
-        '    for (int i = 0; i < count; i++) if (!nw_wifi_bss_get(i, &b) && !memcmp(b.bssid, st.bssid, 6)) { fill_result(out.res, b); if (st.signal_dbm < 0 && st.signal_dbm >= -127) { out.res.rssi = st.signal_dbm; out.res.snr = st.signal_dbm > -95 ? static_cast<int16_t>(st.signal_dbm + 95) : 0; } return copy_out(rq, &out.res, sizeof out.res); }')
+        '    for (int i = 0; i < count; i++) if (!nw_wifi_bss_get(i, &b) && !memcmp(b.bssid, st.bssid, 6)) { fill_result(out.res, b); { const int32_t cr = clamp_rssi_dbm(static_cast<int32_t>(st.signal_dbm)); out.res.rssi = static_cast<int16_t>(cr); out.res.snr = static_cast<int16_t>(cr > -95 ? cr + 95 : 0); } return copy_out(rq, &out.res, sizeof out.res); }')
     text=replace(text,'"nativewifi 1" : "WCN7850"','"nativewifi 1" : "Peach HW2.0"')
     # Wave 39 (PR #16): expose full 2.4 GHz (ch 1-13) and 5 GHz (UNII-1/2/2e/3) channel table
     text=replace(text,
@@ -514,8 +550,13 @@ extern "C" int elden_wifi_net_drain(void){
   return 0;
 }
 extern "C" void elden_wifi_net_pump(uint64_t now_ms){
-  NetCall call;if(!call.open)return;static uint64_t next;
+  NetCall call;if(!call.open)return;static uint64_t next,next_lqm;
   (void)elden_btcoex_arb_check_wbm_stall(&gBtcoexArb,now_ms*1000ULL);
+  if(now_ms>=next_lqm){
+    nw_wifi_status lst={};nw_wifi_status_get(&lst);
+    if(lst.state==NW_STA_UP)post_lqm_snapshot(&lst);
+    next_lqm=now_ms+5000;
+  }
   if(now_ms>=next){trafficLog();next=now_ms+10000;}
 }
 '''
