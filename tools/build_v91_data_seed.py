@@ -25,7 +25,7 @@ def fletcher(block):
     for value in struct.unpack('<1022I',block[8:]):a=(a+value)%mod;b=(b+a)%mod
     x=mod-(a+b)%mod;y=mod-(a+x)%mod;return (y<<32)|x
 def retag_copy(source,dest,old_uuid,new_uuid,*,expected_bytes=536870912):
-    if expected_bytes not in (536870912,2147483648) or source.stat().st_size!=expected_bytes or dest.exists() or not source.is_file():raise RuntimeError('Only a fresh explicitly sized seed image copy is permitted')
+    if expected_bytes not in (536870912,2147483648,118111600640) or source.stat().st_size!=expected_bytes or dest.exists() or not source.is_file():raise RuntimeError('Only a fresh explicitly sized seed image copy is permitted')
     old=uuid.UUID(old_uuid).bytes;new=uuid.UUID(new_uuid).bytes;changed=[]
     with source.open('rb') as src,dest.open('xb') as target:
         offset=0

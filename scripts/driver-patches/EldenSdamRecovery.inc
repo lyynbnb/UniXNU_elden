@@ -101,7 +101,7 @@ extern "C" int elden_reboot_in_progress(void){
   return __atomic_load_n(&gEldenRpcState,__ATOMIC_ACQUIRE)>=2;
 }
 extern "C" int elden_recovery_rpc_ready(void){
-  bool dataQualified=native_owner_data_seed_size==536870912ULL&&native_data_persist_state==0;
+  bool dataQualified=(native_owner_data_seed_size==536870912ULL||native_owner_data_seed_size==2147483648ULL||native_owner_data_seed_size==118111600640ULL)&&native_data_persist_state==0;
 #if defined(ELDEN_DATA_STORE) && ELDEN_DATA_STORE
   dataQualified=dataQualified||elden_data_rpc_ready();
 #endif
@@ -249,7 +249,7 @@ static struct {
 static uint64_t eldenDeadlineCounter(void){uint64_t n;__asm__ volatile("mrs %0,cntpct_el0":"=r"(n));return n;}
 static bool eldenDeadlineDataReady(void){
   // Deliberately unavailable to the unqualified persistent-Data branch.
-  return native_data_persist_state==0&&native_owner_data_seed_size==536870912ULL&&
+  return native_data_persist_state==0&&(native_owner_data_seed_size==536870912ULL||native_owner_data_seed_size==2147483648ULL||native_owner_data_seed_size==118111600640ULL)&&
     native_owner_cache_status==0&&native_owner_data_status==0&&elden_recovery_armed();
 }
 extern "C" unsigned elden_recovery_deadline_remaining(void){
