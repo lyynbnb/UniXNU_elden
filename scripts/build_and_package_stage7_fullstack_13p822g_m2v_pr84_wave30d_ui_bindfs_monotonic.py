@@ -278,6 +278,13 @@ elden_bindfs_boot_post_hook(struct mount *mp, struct bind_mount *xmp, const char
 \t\treturn;
 \t}
 \tstruct mount *host_mp = (mp->mnt_vnodecovered != NULLVP) ? vnode_mount(mp->mnt_vnodecovered) : NULL;
+\tfor (int depth = 0; depth < 8 && host_mp != NULL && host_mp->mnt_devvp == NULLVP && host_mp->mnt_vnodecovered != NULLVP; depth++) {
+\t\tstruct mount *next_mp = vnode_mount(host_mp->mnt_vnodecovered);
+\t\tif (next_mp == NULL || next_mp == host_mp) {
+\t\t\tbreak;
+\t\t}
+\t\thost_mp = next_mp;
+\t}
 \tstruct vfsstatfs *union_sp = vfs_statfs(mp);
 \tEldenVfsVolumeInfo union_vol = {
 \t\t.fsid = ((uint64_t)(uint32_t)union_sp->f_fsid.val[1] << 32) | (uint32_t)union_sp->f_fsid.val[0],
