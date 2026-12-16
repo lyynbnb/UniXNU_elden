@@ -27,7 +27,7 @@ static void say(const char *line){elden_usb_preview_line(line,(unsigned)strlen(l
 extern "C" bool native_aks_state_enabled(void){
     return stateRequested==1 && __atomic_load_n(&admitted,__ATOMIC_ACQUIRE)==1 &&
         native_owner_data_status==0 && native_owner_data_readonly==0 &&
-        native_owner_data_seed_size==536870912ULL && native_data_persist_state==0;
+        (native_owner_data_seed_size==536870912ULL || native_owner_data_seed_size==2147483648ULL || native_owner_data_seed_size==118111600640ULL) && native_data_persist_state==0;
 }
 extern "C" uint32_t native_aks_lock_state(void){return 0;}
 extern "C" void native_aks_opened(void){
@@ -52,7 +52,7 @@ static void worker(void *,wait_result_t){
     OSData *data=chosen?OSDynamicCast(OSData,chosen->getProperty("ephemeral-storage")):nullptr;
     uint32_t ephemeral=0;if(data && data->getLength()==4)memcpy(&ephemeral,data->getBytesNoCopy(),4);
     OSSafeReleaseNULL(chosen);
-    if(ephemeral!=1 || native_owner_data_status!=0 || native_owner_data_readonly!=0 || native_owner_data_seed_size!=536870912ULL ||
+    if(ephemeral!=1 || native_owner_data_status!=0 || native_owner_data_readonly!=0 || (native_owner_data_seed_size!=536870912ULL && native_owner_data_seed_size!=2147483648ULL && native_owner_data_seed_size!=118111600640ULL) ||
        native_data_persist_state!=0 || !elden_recovery_armed()){
         say("\nELDEN_KEY_EVENTS refused: volatile Data/recovery qualification\n");thread_terminate(current_thread());return;
     }
