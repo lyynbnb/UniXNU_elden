@@ -1689,11 +1689,15 @@ public:
         transferred=false;gpuBypass=true;kickSwapQueue();
     }
     // Hands the pending head to the unchanged family's completion. Leaves transferred alone: the callers decide when the next frame may go.
-    bool retireSwap(const OriginalLegacySwapRequest *request,bool force) {
+    bool retirementEnabled(bool force) const {
+        if(force)return true;
         unsigned retire=0,cpuPresent=0;
         PE_parse_boot_argn("offline-legacy-retire",&retire,sizeof(retire));
         PE_parse_boot_argn("offline-legacy-cpu-present",&cpuPresent,sizeof(cpuPresent));
-        if(!(retire==1 || cpuPresent==1 || force))return false;
+        return retire==1 || cpuPresent==1;
+    }
+    bool retireSwap(const OriginalLegacySwapRequest *request,bool force) {
+        if(!retirementEnabled(force))return false;
         if(!activateOnlyPendingSwap(request))return false;
         removeValidated(request);
         pendingSwapAbsTime=mach_absolute_time();
@@ -1705,7 +1709,16 @@ public:
     void finishTransfer(const OriginalLegacySwapRequest *request,bool force=false) {
         // Only after the real copy and store barrier: select the actual pending head and let the unchanged family release it and wake
         // waiters. This reports memory scanout completion, not a panel vblank or hardware fence.
-        if(!retireSwap(request,force))return;
+        if(!retireSwap(request,force)) {
+            // H21 (GopFramebuffer-official PR #16 33e1ccb): avoid permanently wedging transferred
+            // when retirement is enabled but retireSwap fails (e.g. request already moved/cancelled).
+            if(!retirementEnabled(force))return;
+            removeValidated(request);
+            transferred=false;
+            const OriginalLegacySwapRequest *head=pendingSwapRequest();
+            if(head && head!=request)kickSwapQueue();
+            return;
+        }
         // The unchanged family has retired this generation and released its current reference. Permit the next independently validated
         // single pending frame. Keep the latch set while completion can reenter this method, and whenever retirement remains disabled.
         transferred=false;
