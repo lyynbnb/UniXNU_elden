@@ -163,10 +163,17 @@ static unsigned repairRegistrations(NSString *sourceApplications, NSString *appl
             [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"Info.plist"]];
         NSString *identifier = info[@"CFBundleIdentifier"];
         if (![identifier isKindOfClass:NSString.class] || !identifier.length) {
+            if ([sourceApplications isEqualToString:applications])
+                continue;
             ++failed;
             os_log_error(logger, "EldenAppRegistration: cannot read bundle identifier at %{public}@", path);
             continue;
         }
+        NSString *pkgType = info[@"CFBundlePackageType"];
+        if ([sourceApplications isEqualToString:applications] &&
+            [pkgType isKindOfClass:NSString.class] && pkgType.length &&
+            ![pkgType isEqualToString:@"APPL"])
+            continue;
         if (elden_app_registered_at_path(path, identifier))
             continue;
         NSUUID *uuid = [NSUUID UUID];
@@ -181,6 +188,8 @@ static unsigned repairRegistrations(NSString *sourceApplications, NSString *appl
     }
     NSSet<NSString *> *saved = [observer savedBy:dispatch_time(DISPATCH_TIME_NOW, kSaveTimeout)];
     failed += requested - (unsigned)saved.count;
+    os_log(logger, "EldenAppRegistration: repair %{public}@ requested=%u saved=%lu failed=%u",
+           sourceApplications, requested, (unsigned long)saved.count, failed);
     for (NSString *path in saved) {
         if (!elden_app_registered_at_path(path, requestedIdentifiers[path])) {
             ++failed;
@@ -278,6 +287,10 @@ static int applyJournalOnce(BOOL *canRetry)
     }
     failed += repairRegistrations(kStagedApplications, @"/Applications");
     failed += repairRegistrations(kOverlayApplications, @"/Applications");
+    // H26: When owner-staged-apps=1 bindfs-unions OS /private/var/staged_system_apps directly onto
+    // /Applications, Data's /private/var hides kStagedApplications; scan /Applications directly so
+    // every unioned built-in app (Weather, Notes, Calendar, Freeform, Widgets) registers with lsd!
+    failed += repairRegistrations(@"/Applications", @"/Applications");
     if (!failed && !elden_register_installer_handler(&error)) {
         ++failed;
         os_log_error(logger, "EldenAppRegistration: document handler registration failed: %{public}@", error);
