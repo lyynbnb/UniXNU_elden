@@ -105,6 +105,9 @@ extern "C" void native_adreno_arm_display_watch(uint32_t r0Target,uint32_t r1Tar
 extern "C" void native_adreno_disarm_display_watch(void) __attribute__((weak_import));
 // Wave 52-S16 (T1-04, GopFramebuffer-official@f39d82b40c PR #15): lock-free ring fence fallback & GPU DCVS display-wait hint.
 extern "C" bool native_adreno_ring_done_lockfree(uint32_t ring_done[2],uint32_t *recovery_epoch) __attribute__((weak_import));
+// Optional board display-standby wake fence hooks (GopFramebuffer ac8a31a; weak default no-ops for static kernel link).
+extern "C" __attribute__((weak)) void sheng_display_standby_notify(bool off) { (void)off; }
+extern "C" __attribute__((weak)) void sheng_display_standby_wait_awake(void) {}
 extern "C" void elden_gpu_note_display_wait(void) __attribute__((weak_import));
 extern "C" void sheng_gpu_note_display_wait(void) __attribute__((weak_import));
 extern "C" {volatile uint64_t native_legacy_last_display_wait=0;}
@@ -1375,6 +1378,7 @@ public:
             {const uint32_t colors[4]={0xff000000U,0,0,0};const uint64_t counts[4]={(uint64_t)bw*bh,0,0,0};native_legacy_frame_colors_observed(colors,counts,0);}
             native_legacy_transfer_observed(kIOReturnSuccess,request,blankLength);
             finishTransfer(request);
+            if(&sheng_display_standby_notify)sheng_display_standby_notify(true);
             return;
         }
         if(!surface->metaCast("IOSurface"))return;
@@ -1410,6 +1414,7 @@ public:
                 }
             } else {
                 if(!gpuWrote(request,memory,allocation))return;
+                if(&sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
                 if(elden_dpu_direct::tryDirectScanout(surface,memory,width,height,sourceStride,allocation)) {
                     const uint64_t doneAbs=mach_absolute_time();
                     if(dispPacingReady) {

@@ -68,11 +68,8 @@ static int eldenDataStoreOpen(uint64_t blocks,uint64_t *first,const char **why){
 static int eldenDataStoreRead(uint64_t rel,uint32_t blocks,void *destination){
     if(!gStoreRegionBlocks||!destination||!blocks||rel>=gStoreRegionBlocks||blocks>gStoreRegionBlocks-rel||
        __atomic_load_n(&gEldenDataCommand.fence.poisoned,__ATOMIC_ACQUIRE))return 0;
-    while(blocks){
-        uint32_t count=blocks>kDataMax/4096?kDataMax/4096:blocks;
-        if(hostRead4k(0,gStoreRegionFirst+rel,count,destination)!=kIOReturnSuccess){elden_data_fence_poison(&gEldenDataCommand.fence);return 0;}
-        destination=static_cast<uint8_t *>(destination)+count*4096;blocks-=count;rel+=count;
-    }
+    // H24 (ShengUfs PR #18): pass full multi-block run to hostRead4k so 4-slot pipelined READ(10) can overlap slots.
+    if(hostRead4k(0,gStoreRegionFirst+rel,blocks,destination)!=kIOReturnSuccess){elden_data_fence_poison(&gEldenDataCommand.fence);return 0;}
     return 1;
 }
 static int eldenDataStoreWrite(uint64_t rel,uint32_t blocks,const void *source){

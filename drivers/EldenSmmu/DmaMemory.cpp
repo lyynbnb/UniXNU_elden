@@ -63,7 +63,18 @@ int EldenWifiDmaMemory::initialize(uint32_t id0,uint32_t id2){
     uint8_t *cached=static_cast<uint8_t *>(data_memory_->IOBufferMemoryDescriptor::getBytesNoCopy());
     table_cpu_=static_cast<uint8_t *>(table_memory_->IOBufferMemoryDescriptor::getBytesNoCopy());
     IOByteCount data_length=0,table_length=0;
-    uint64_t base=data_memory_->IOGeneralMemoryDescriptor::getPhysicalSegment(0,&data_length,kIOMemoryMapperNone);
+    // PR #14 (78082a6): walk across 64 MiB MAX_UPL_SIZE_BYTES UPL boundaries to verify full contiguity.
+    uint64_t base=0;
+    IOByteCount seg_off=0;
+    while(seg_off<DataAllocation){
+        IOByteCount seg_len=0;
+        uint64_t seg_pa=data_memory_->IOGeneralMemoryDescriptor::getPhysicalSegment(seg_off,&seg_len,kIOMemoryMapperNone);
+        if(!seg_pa||!seg_len)break;
+        if(seg_off==0)base=seg_pa;
+        else if(seg_pa!=base+seg_off)break;
+        seg_off+=seg_len;
+    }
+    data_length=seg_off;
     table_pa_=table_memory_->IOGeneralMemoryDescriptor::getPhysicalSegment(0,&table_length,kIOMemoryMapperNone);
     report_.data_base=base;report_.data_segment_bytes=data_length;report_.table_base=table_pa_;report_.table_segment_bytes=table_length;
     report_.data_cpu=(uintptr_t)cached;report_.table_cpu=(uintptr_t)table_cpu_;
@@ -89,7 +100,7 @@ int EldenWifiDmaMemory::initialize(uint32_t id0,uint32_t id2){
     if(smmu_attr_idx){
         data_=cached+shift;
     }else{
-        data_map_=data_memory_->createMappingInTask(kernel_task,0,kIOMapAnywhere|kIOMapWriteCombineCache);
+        data_map_=data_memory_->createMappingInTask(kernel_task,0,kIOMapAnywhere|kIOMapUnique|kIOMapPrefault|kIOMapWriteCombineCache);
         if(!data_map_||!data_map_->getVirtualAddress())return -12;
         uintptr_t mapped=data_map_->getVirtualAddress();if(mapped>UINTPTR_MAX-shift)return -71;
         data_=reinterpret_cast<uint8_t *>(mapped+shift);
