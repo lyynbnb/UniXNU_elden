@@ -248,6 +248,47 @@ static int btnSampleRaw(uint32_t *outMask){
     *outMask=mask;
     return 0;
 }
+extern "C" int elden_hid_request_wake_only(uint32_t off_gen);
+static __attribute__((noinline)) void btnBootAutoWakeTick(uint32_t offState,bool screenOff){
+    // H26b: SpringBoard briefly flashes Lock Screen at state=4 then immediately sleeps at state=7
+    // on every cold boot when no HID/button event has occurred yet. Emit ONE guarded wake_only(7)
+    // after 240ms settle so Lock Screen stays lit cleanly; kill-switch: elden-boot-wake=0.
+    static uint8_t stage=0u;
+    static uint32_t targetGen=0u;
+    static uint8_t settleTicks=0u;
+    if(stage>=4u)return;
+    if(stage==0u){
+        unsigned en=1u;
+        PE_parse_boot_argn("elden-boot-wake",&en,sizeof(en));
+        stage=(en==0u)?4u:1u;
+        if(stage>=4u)return;
+    }
+    if(gPhysButtons.logsEmitted!=0u||gPhysButtons.stableMask!=0u||offState>=8u){
+        stage=4u;
+        return;
+    }
+    if(stage==1u){
+        if(offState>=4u&&!screenOff)stage=2u;
+    }else if(stage==2u){
+        if(screenOff&&offState>=5u){
+            targetGen=offState;
+            settleTicks=0u;
+            stage=3u;
+        }
+    }else if(stage==3u){
+        if(!screenOff||offState!=targetGen){
+            stage=4u;
+            return;
+        }
+        if(++settleTicks>=3u){
+            stage=4u;
+            const int wrc=elden_hid_request_wake_only(offState);
+            char line[96];
+            snprintf(line,sizeof(line),"\nELDEN_HID boot-auto-wake gen=%u rc=%d\n",offState,wrc);
+            say(line);
+        }
+    }
+}
 static void btnPollTick(OSObject *,IOTimerEventSource *sender){
     const bool v2=(__atomic_load_n(&gPhysBtnCoord.v2Enabled,__ATOMIC_ACQUIRE)!=0u);
     if(__atomic_load_n(&buttonStopRequested,__ATOMIC_ACQUIRE)){
@@ -277,6 +318,7 @@ static void btnPollTick(OSObject *,IOTimerEventSource *sender){
     gPhysButtons.consecErrors=0u;
     const uint32_t offState=(&elden_screen_off_state)?__atomic_load_n(&elden_screen_off_state,__ATOMIC_ACQUIRE):0u;
     const bool screenOff=((offState&1u)!=0u);
+    btnBootAutoWakeTick(offState,screenOff);
     if(!gPhysButtons.seeded){
         gPhysButtons.seeded=true;
         gPhysButtons.stableMask=raw;
