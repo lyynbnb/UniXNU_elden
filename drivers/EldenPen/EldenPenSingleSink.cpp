@@ -23,6 +23,8 @@ static uint8_t eraserPrevBtn, eraserToggleOn;
 static unsigned proMode = 0u; /* 0=off (default), 1=hover+double-tap+squeeze(sec-barrel), 2=squeeze-toggles-eraser */
 static EldenPenProState proState;
 static uint32_t firstPacketLogged;
+static uint32_t firstCoordLogged;
+static uint32_t firstBtnLogged;
 
 static uint64_t nowUs() {
     uint64_t ns = 0;
@@ -54,6 +56,21 @@ static int sendPen(void *, const EldenPenFrame *f) {
         }
     } else {
         packed = elden_pen_apply_eraser_mode(packed, eraserMode, &eraserPrevBtn, &eraserToggleOn);
+    }
+    if (f->kind == EldenPenCoordinate && f->in_range) {
+        uint32_t expected = 0;
+        if (__atomic_compare_exchange_n(&firstCoordLogged, &expected, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            IOLog("ELDEN_PEN first-coord x=%u y=%u p=%u tx=%d ty=%d tip=%u btn=%u\n",
+                  (unsigned)f->x, (unsigned)f->y, (unsigned)f->pressure,
+                  (int)f->tilt_x, (int)f->tilt_y, (unsigned)f->tip, (unsigned)f->buttons);
+        }
+        if (f->buttons) {
+            uint32_t bexp = 0;
+            if (__atomic_compare_exchange_n(&firstBtnLogged, &bexp, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                IOLog("ELDEN_PEN first-btn raw=%u flags=0x%02x eraser-mode=%u pro-mode=%u\n",
+                      (unsigned)f->buttons, (unsigned)elden_pen_unpack_flags(packed), eraserMode, proMode);
+            }
+        }
     }
     return fn(ctx, packed);
 }

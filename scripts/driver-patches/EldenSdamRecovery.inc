@@ -244,7 +244,7 @@ extern "C" int elden_recovery_rpc_schedule(void){
 static struct {
   processor_t processor;
   uint64_t expires;
-  volatile unsigned state; // 0 absent,1 armed,2 fired,3 ineligible,4 other owner
+  volatile unsigned state; // 0 absent,1 armed,2 fired,3 ineligible,4 other owner,5 disabled(daily)
 } gEldenDeadline;
 static uint64_t eldenDeadlineCounter(void){uint64_t n;__asm__ volatile("mrs %0,cntpct_el0":"=r"(n));return n;}
 static bool eldenDeadlineDataReady(void){
@@ -253,8 +253,10 @@ static bool eldenDeadlineDataReady(void){
     native_owner_cache_status==0&&native_owner_data_status==0&&elden_recovery_armed();
 }
 extern "C" unsigned elden_recovery_deadline_remaining(void){
-  if(__atomic_load_n(&gEldenDeadline.state,__ATOMIC_ACQUIRE)!=1||!eldenDeadlineDataReady()||
-     __atomic_load_n(&gEldenRpcState,__ATOMIC_ACQUIRE)!=0)return 0;
+  const unsigned st=__atomic_load_n(&gEldenDeadline.state,__ATOMIC_ACQUIRE);
+  if(!eldenDeadlineDataReady()||__atomic_load_n(&gEldenRpcState,__ATOMIC_ACQUIRE)!=0)return 0;
+  if(st==5u)return 86400u;
+  if(st!=1u)return 0;
   uint64_t now=eldenDeadlineCounter();return now<gEldenDeadline.expires?(unsigned)((gEldenDeadline.expires-now)/19200000ULL):0;
 }
 static void eldenDeadlineWorker(void *,wait_result_t){
@@ -278,7 +280,11 @@ static void eldenStartRecoveryDeadline(void){
   unsigned seconds=0,overrideSec=0;
   PE_parse_boot_argn("elden-autoreturn",&seconds,sizeof(seconds));
   if(PE_parse_boot_argn("elden-deadline",&overrideSec,sizeof(overrideSec))&&overrideSec)seconds=overrideSec;
-  if(!seconds)return;
+  if(!seconds){
+    __atomic_store_n(&gEldenDeadline.state,5u,__ATOMIC_RELEASE);
+    char line[140];snprintf(line,sizeof(line),"\nELDEN_RECOVERY DEADLINE_DISABLED session=%s mode=daily; USB RPC + manual shutdown active\n",gEldenSdam.session);eldenSdamLog(line);
+    return;
+  }
   if(seconds<90||seconds>3600){eldenSdamLog("\nELDEN_RECOVERY DEADLINE_REFUSED: seconds outside 90..3600\n");return;}
   gEldenDeadline.processor=current_processor();gEldenDeadline.expires=eldenDeadlineCounter()+19200000ULL*seconds;
   __atomic_store_n(&gEldenDeadline.state,1u,__ATOMIC_RELEASE);thread_t t=nullptr;

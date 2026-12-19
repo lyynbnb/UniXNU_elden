@@ -75,7 +75,7 @@ static inline uint64_t elden_pen_apply_eraser_mode(uint64_t v, unsigned mode, ui
         return 0ULL;
     }
     const unsigned range = (unsigned)((v >> 59) & 1U);
-    const uint8_t btn = (uint8_t)((v >> 58) & 1U);
+    const uint8_t btn = (uint8_t)(((v >> 58) & 1U) | ((v >> 62) & 1U));
     unsigned erase_active = 0U;
     if (mode == 1U) {
         erase_active = (range && btn) ? 1U : 0U;
@@ -85,7 +85,7 @@ static inline uint64_t elden_pen_apply_eraser_mode(uint64_t v, unsigned mode, ui
         erase_active = (range && *toggle_on) ? 1U : 0U;
     }
     if (erase_active) {
-        v &= ~(1ULL << 58); /* consume barrel bit so iPadOS sees clean Invert+Eraser */
+        v &= ~((1ULL << 58) | (1ULL << 62)); /* consume barrel bits so iPadOS sees clean Invert+Eraser */
         v |= (1ULL << 60) | (1ULL << 61);
     }
     return v;
@@ -125,7 +125,7 @@ static inline uint64_t elden_pen_apply_pro_gestures(uint64_t v, uint16_t distanc
         return 0ULL;
     }
     const unsigned tip = (unsigned)((v >> 57) & 1U);
-    const uint8_t btn = (uint8_t)((v >> 58) & 1U);
+    const uint8_t btn = (uint8_t)(((v >> 58) & 1U) | ((v >> 62) & 1U));
     const unsigned range = (unsigned)((v >> 59) & 1U);
     st->last_distance = distance;
     if (range && !tip) {
@@ -162,7 +162,7 @@ static inline uint64_t elden_pen_apply_pro_gestures(uint64_t v, uint16_t distanc
         v |= (1ULL << 62);
     }
     if (range && st->eraser_latched) {
-        v &= ~(1ULL << 58);
+        v &= ~((1ULL << 58) | (1ULL << 62));
         v |= (1ULL << 60) | (1ULL << 61);
     }
     return v;
@@ -174,9 +174,10 @@ static inline uint8_t elden_pen_unpack_flags(uint64_t v) {
     const unsigned range = (unsigned)((v >> 59) & 1U);
     const unsigned invert = (unsigned)((v >> 60) & 1U);
     const unsigned eraser = (unsigned)((v >> 61) & 1U);
+    const unsigned sec_barrel = (unsigned)((v >> 62) & 1U);
     return (uint8_t)((tip && !eraser ? 1U : 0U) | (barrel ? 2U : 0U) |
                      (invert && range ? 4U : 0U) | (tip && eraser ? 8U : 0U) |
-                     (range ? 16U : 0U));
+                     (range ? 16U : 0U) | (sec_barrel ? 32U : 0U));
 }
 
 static inline void elden_pen_put_stylus_report3(uint8_t dst[EldenPenSingleStylusBytes], uint64_t v) {

@@ -205,6 +205,7 @@ bool ArmDTPlatform::createDeviceNubs (IOService *provider)
 
 extern "C" {
 extern void elden_ufs_queue_halt(void) __attribute__((weak_import));
+extern void elden_backlight_power_off_for_halt(void) __attribute__((weak_import));
 }
 
 static void platformStageReset (void)
@@ -232,6 +233,9 @@ static void platformSystemOff (void)
 static int armdtHaltRestart (unsigned int type)
 {
   if (type == kPEHaltCPU || type == kPEUPSDelayHaltCPU) {
+    if (&elden_backlight_power_off_for_halt != nullptr) {
+      elden_backlight_power_off_for_halt ();
+    }
     if (&elden_ufs_queue_halt != nullptr) {
       elden_ufs_queue_halt ();
     }
