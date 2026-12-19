@@ -1,0 +1,157 @@
+{
+  "schema": "elden-hardware-evidence-v1",
+  "date_utc": "2026-12-19T20:10:00Z",
+  "date_hkt": "2026-12-20T04:10:00+08:00",
+  "wave": "Goal 6 Enhanced / [H28]-110g + W51-S30",
+  "target_device": {
+    "serial": "HA2A1PT2",
+    "model": "TB322FC",
+    "soc": "SM8750P",
+    "slot": "a",
+    "partition": "boot_a"
+  },
+  "source_commit": "724092a",
+  "provenance": {
+    "full_asset_source_closure": false,
+    "build_channel": "CiscoMac NativeMetal V2 W51-S30 + WSL Ubuntu-22.04 incremental H28 kernel & prelink 30/30 + AVB sign",
+    "avb_rollback_index": 1738713600,
+    "avb_footer_location": 0,
+    "avb_parent_boot_chain_location": 3,
+    "prelink_regions": "30/30",
+    "fp_simd_diffs": 0,
+    "mod_init_func_bytes": 824,
+    "audio_enabled": 0,
+    "haptics_max_gain": [0, 0]
+  },
+  "userspace_metal": {
+    "tag": "W51-S30",
+    "builder": "scripts/build_w51s30_mac.py",
+    "binary_bytes": 14943680,
+    "sha256": "e27507a429ce41a1809cd2da9e2d943905673293188105754ea42b305cfff984",
+    "cdhash": "89c986d8cd2838fd7a44a7fd9b4d253d7ee89f57"
+  },
+  "images": {
+    "120hz_pen": {
+      "path": "D:\\Desktop\\Git\\Patch\\Y700-Elden\\edl_work\\stage7-fullstack-h28-110g\\boot-signed-h28-110g-120hz-pen.img",
+      "session": "9fc41b41f8ef188f",
+      "sha256": "e99a8ec68acf91d9ce6790cf024abbf879550d21dd092453e722bda88dea3de8",
+      "boot_args_bytes": 671,
+      "fat_free_mib": 2.43
+    },
+    "165hz_full": {
+      "path": "D:\\Desktop\\Git\\Patch\\Y700-Elden\\edl_work\\stage7-fullstack-h28-110g\\boot-signed-h28-110g-165hz-full.img",
+      "session": "93ecebb10181e596",
+      "sha256": "307567487137521c2e233410a992ed6f65671a5489f5d6eec77a1950760b59ff",
+      "boot_args_bytes": 671,
+      "fat_free_mib": 2.43
+    },
+    "120hz_pixreg_bench": {
+      "path": "D:\\Desktop\\Git\\Patch\\Y700-Elden\\edl_work\\stage7-fullstack-h28-110g\\boot-signed-h28-110g-120hz-pixreg-bench.img",
+      "session": "39bc659d7c937716",
+      "sha256": "81eeebb3d84f2dd89d63f3676bf7aa07259d64c2b72a9ec4338356793b1dbcda",
+      "boot_args_bytes": 689,
+      "fat_free_mib": 2.4
+    }
+  },
+  "silicon_runs": [
+    {
+      "run": "h28-120hz-pixreg-bench",
+      "session": "39bc659d7c937716",
+      "log_path": "D:\\Desktop\\Git\\Patch\\Y700-Elden\\edl_work\\stage7-fullstack-h28-110g\\usb-console-h28-pixreg-bench\\20261219-195852.bin",
+      "log_bytes": 1003004,
+      "log_sha256": "98e3ef2dd22a32b7dccedcce2ccd81872a46464363a7d621a4fdbe54a6d8143d",
+      "pre_flash_battery_mv": 4115,
+      "post_return_battery_mv": 4104,
+      "fastboot_return": true,
+      "smp_online": "ff/ff",
+      "panics": 0,
+      "smmu_faults": 0,
+      "w51s30_rot_anomalies": 0,
+      "bounds_overflow": 0,
+      "boot_auto_wake": "ELDEN_POWER screen_off=1 state=3 -> ELDEN_HID boot-auto-wake gen=3 rc=0 -> screen_off=0 state=4",
+      "mediaserverd_g6_7": {
+        "glir_init": "GLIR init rdy=0 v=none lv=0 gd=0 gl=0",
+        "nil_ios_fmt": "NIL ios_fmt f=44 4cc=00000010 p=0/0 2x30 t=2"
+      },
+      "wifi": "5GHz 80MHz ch5210 HE/AX live stage=4 error=0 bss=32 drop_nb=0/0/0 eapol=1 shutdown=10 config-error=0",
+      "pixreg_baseline": "21/21 PASS (fail=0)",
+      "bench_baseline": {
+        "msl_ms": 98.6,
+        "fp32_fma_gflops": 1711.7,
+        "fp16_fma_gflops": 1717.2,
+        "mem64m_gbps": 55.19,
+        "part65k_mpart_s": 2623.5,
+        "pbr1080_fps": 563.2,
+        "fence_p50_us": 138.6,
+        "fence_phase_us": "enc=11.3 commit=71.0 wait=60.2 total=142.6",
+        "ufs_seq_mbps": "peak=333.0 avg=172.8 csum=0 (cold post-boot)"
+      },
+      "ab_sweep": {
+        "G1-03a_LDG_A": {
+          "pixreg": "21/21 PASS",
+          "pr_rc": 0,
+          "mem_gbps": 53.35,
+          "part_mpart_s": 2226.1,
+          "pbr_fps": 516.3,
+          "fence_us": 189.2,
+          "verdict": "SAFE OPT-IN (keep default 0; no synthetic speedup vs H28 baseline; ready for GB6 A/B)"
+        },
+        "G1-03b_MUT_UBWC": {
+          "pixreg": "16/21 FAIL (5 fail)",
+          "pr_rc": 1,
+          "verdict": "PERMANENTLY BLOCKED"
+        },
+        "G1-03d_BIG_SLAB": {
+          "pixreg": "21/21 PASS",
+          "pr_rc": 0,
+          "mem_gbps": 53.24,
+          "part_mpart_s": 1951.6,
+          "pbr_fps": 510.1,
+          "fence_us": 188.2
+        },
+        "G1-03e_RING0": {
+          "pixreg": "21/21 PASS",
+          "pr_rc": 0,
+          "mem_gbps": 53.77,
+          "part_mpart_s": 1948.6,
+          "pbr_fps": 511.3,
+          "fence_us": 137.5
+        }
+      },
+      "bench_done": "PASS"
+    },
+    {
+      "run": "h28-165hz-full",
+      "session": "93ecebb10181e596",
+      "log_path": "D:\\Desktop\\Git\\Patch\\Y700-Elden\\edl_work\\stage7-fullstack-h28-110g\\usb-console-h28-165hz-full\\20261219-200441.bin",
+      "log_bytes": 762073,
+      "log_sha256": "871eaa0780abcbdc5dd1132937f044ef9cf5c6b6d9940bb1293066e8d6c227ab",
+      "pre_flash_battery_mv": 4104,
+      "post_return_battery_mv": 4090,
+      "fastboot_return": true,
+      "dpu_165hz": "switch=1 hz=120->165 htotal=336 vtotal=3120 pf=0xffdb1 latch_us=6392 mhz=156950 underrun=0x0; pacing present hz=165 est_ns=6060606 nom_ns=6060606 err_ns=0",
+      "pen_coexistence": "ELDEN_PEN spi-pen-scan enable=1 model=1 rc=0; single-digitizer route armed eraser-mode=1; spi-bypass rx=1 bytes=109; first-spi-pen kind=ff rc=0; stop failures=0",
+      "boot_auto_wake": "ELDEN_POWER screen_off=1 state=3 -> ELDEN_HID boot-auto-wake gen=3 rc=0 -> screen_off=0 state=4",
+      "wifi": "5GHz 80MHz ch5210 HE/AX live stage=4 error=0 bss=32 drop_nb=0/0/0 eapol=1 shutdown=10 config-error=0",
+      "panics": 0,
+      "smmu_faults": 0,
+      "w51s30_rot_anomalies": 0
+    }
+  ],
+  "stock_restore": {
+    "image": "D:\\Desktop\\Git\\Patch\\Y700-Elden\\signing\\phase5_resign\\boot_signed.img",
+    "sha256": "8b8e72dad85a65d3bf6fc2c6b2a88064d0487e4696ae578e9fd4c46a33565890",
+    "readback_verified": true,
+    "sys_boot_completed": "1",
+    "verifiedbootstate": "green",
+    "vbmeta_device_state": "locked",
+    "root": "uid=0(root) context=u:r:ksu:s0",
+    "battery": "71% / 4096 mV / 19.5 C / USB charging",
+    "settings": {
+      "wifi_on": "1",
+      "wifi_scan_always_enabled": "1",
+      "ble_scan_always_enabled": "1"
+    },
+    "wakefulness": "Dozing"
+  }
+}
