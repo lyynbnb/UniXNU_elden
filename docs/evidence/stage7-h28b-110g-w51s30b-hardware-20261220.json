@@ -1,0 +1,153 @@
+{
+  "schema": "elden-hardware-evidence-v1",
+  "date_utc": "2026-12-19T21:05:00Z",
+  "date_hkt": "2026-12-20T05:05:00+08:00",
+  "wave": "Goal 6 Enhanced Complete / [H28b]-110g + W51-S30b",
+  "target_device": {
+    "serial": "HA2A1PT2",
+    "model": "TB322FC",
+    "soc": "SM8750P",
+    "slot": "a",
+    "partition": "boot_a"
+  },
+  "source_commit": "37bd8a0",
+  "provenance": {
+    "full_asset_source_closure": false,
+    "build_channel": "CiscoMac NativeMetal V2 W51-S30b + WSL Ubuntu-22.04 incremental H28b kernel & prelink 30/30 + AVB sign",
+    "avb_rollback_index": 1738713600,
+    "avb_footer_location": 0,
+    "avb_parent_boot_chain_location": 3,
+    "prelink_regions": "30/30",
+    "fp_simd_diffs": 0,
+    "mod_init_func_bytes": 824,
+    "audio_enabled": 0,
+    "haptics_max_gain": [0, 0]
+  },
+  "userspace_metal": {
+    "tag": "W51-S30b",
+    "builder": "scripts/build_w51s30b_mac.py",
+    "binary_bytes": 14943680,
+    "sha256": "0f6b9f4114b6aef75a6fe6a89d237fbe89b24042b055ec65becb8ad409e7dc05",
+    "cdhash": "0b3ea10be96630f79f2024c87428b2618fb7c946"
+  },
+  "images": {
+    "120hz_pen_daily": {
+      "path": "D:\\Desktop\\Git\\Patch\\Y700-Elden\\edl_work\\stage7-fullstack-h28b-110g\\boot-signed-h28b-110g-120hz-pen.img",
+      "session": "5e758ca2cbedb816",
+      "sha256": "d502479dce944dc9fd78d467b97e578031fcbcc45744fbfee115ccc6ad808485",
+      "boot_args_bytes": 650,
+      "fat_free_bytes": 2531328,
+      "daily_mode": true
+    },
+    "144hz_pen_daily": {
+      "path": "D:\\Desktop\\Git\\Patch\\Y700-Elden\\edl_work\\stage7-fullstack-h28b-110g\\boot-signed-h28b-110g-144hz-pen.img",
+      "session": "68df10c50e1b5beb",
+      "sha256": "6b0d273aa459df6787ad1be1a97ae7368893ba0ed1355e9bf93c565caaee323d",
+      "boot_args_bytes": 650,
+      "fat_free_bytes": 2531328,
+      "daily_mode": true
+    },
+    "165hz_full_daily": {
+      "path": "D:\\Desktop\\Git\\Patch\\Y700-Elden\\edl_work\\stage7-fullstack-h28b-110g\\boot-signed-h28b-110g-165hz-full.img",
+      "session": "0810c0b503407c4e",
+      "sha256": "c1ba875cf5a8f9f0ec3badb9b119db60b037655c21a4b8bebede04664d7fe3a0",
+      "boot_args_bytes": 650,
+      "fat_free_bytes": 2531328,
+      "daily_mode": true
+    },
+    "120hz_pixreg_bench_ci": {
+      "path": "D:\\Desktop\\Git\\Patch\\Y700-Elden\\edl_work\\stage7-fullstack-h28b-110g\\boot-signed-h28b-110g-120hz-pixreg-bench.img",
+      "session": "a0d12c55774cd9d0",
+      "sha256": "4f5c3fe36efb96bf80d41997342aff9908818009258f2df13cfbd5b4e5066b7a",
+      "boot_args_bytes": 689,
+      "fat_free_bytes": 2500608,
+      "daily_mode": false
+    }
+  },
+  "silicon_runs": [
+    {
+      "run": "h28b-120hz-pixreg-bench",
+      "session": "a0d12c55774cd9d0",
+      "log_path": "D:\\Desktop\\Git\\Patch\\Y700-Elden\\edl_work\\stage7-fullstack-h28b-110g\\usb-console-h28b-pixreg-bench\\20261219-205132.bin",
+      "log_bytes": 966302,
+      "log_sha256": "ccdd7ca67b4c67683955d16674bb19b332fd6975e7bee5d6d02c30b23d6f84f4",
+      "fastboot_return": true,
+      "smp_online": "ff/ff",
+      "panics": 0,
+      "smmu_faults": 0,
+      "w51s30_rot_anomalies": 0,
+      "bounds_overflow": 0,
+      "rot_flips": [
+        "W51S30-ROT_FLIP frame=1 pa=a1a440000 flags=0x2 surf=8/8 glob=8/8 strict=1",
+        "W51S30-ROT_FLIP frame=4 pa=a1a440000 flags=0x2 surf=10/10 glob=10/10 strict=1"
+      ],
+      "boot_auto_wake": "ELDEN_HID boot-auto-wake gen=3 rc=0",
+      "pen": "ELDEN_PEN single-digitizer sink bound report3=80 max-pressure=4095; spi-pen-scan enable=1 model=1 rc=0; eraser-mode=1; spi-bypass rx=1 bytes=109; stop failures=0",
+      "mediaserverd_g6_7": {
+        "ycbcr_ios": "9x (mediaserverd f=10/30 4cc=34323066 + backboardd f=500 4cc=34323066 p=0/2 bi=1 3416x3416)",
+        "glir_init": "GLIR init rdy=0 v=none lv=0 gd=0 gl=0",
+        "nil_ios_fmt": "NIL ios_fmt f=44 4cc=00000010 p=0/0 2x30 t=2"
+      },
+      "pixreg_baseline": "21/21 PASS (fail=0)",
+      "bench_baseline": {
+        "msl_ms": 51.1,
+        "fp32_fma_gflops": 1704.8,
+        "fp16_fma_gflops": 1716.5,
+        "mem64m_gbps": 51.17,
+        "part65k_mpart_s": 1924.4,
+        "pbr1080_fps": 514.7,
+        "fence_phase_us": "enc=18.6 commit=101.6 wait=68.1 total=188.2",
+        "ufs_seq_mbps": "peak=720.7 avg=713.0 csum=0"
+      },
+      "ab_sweep": {
+        "G1-03a_LDG_A": { "pr_rc": 0, "mem_gbps": 50.80, "part_mpart_s": 1999.7, "pbr_fps": 521.5, "fence_us": 239.6 },
+        "G1-03b_MUT_UBWC": { "pr_rc": 1, "verdict": "PERMANENTLY BLOCKED" },
+        "G1-03d_BIG_SLAB": { "pr_rc": 0, "mem_gbps": 50.95, "part_mpart_s": 1949.7, "pbr_fps": 508.5, "fence_us": 139.2 },
+        "G1-03e_RING0": { "pr_rc": 0, "mem_gbps": 49.69, "part_mpart_s": 2098.5, "pbr_fps": 512.3, "fence_us": 207.7 }
+      },
+      "rpc_shutdown": "ELDEN_RPC ACK_COMMITTED -> ELDEN_BACKLIGHT RPC stop=1; original brightness confirmed -> RESET_AFTER_SYNC route=sdam-v7"
+    },
+    {
+      "run": "h28b-144hz-pen-daily",
+      "session": "68df10c50e1b5beb",
+      "log_path": "D:\\Desktop\\Git\\Patch\\Y700-Elden\\edl_work\\stage7-fullstack-h28b-110g\\usb-console-h28b-144hz-daily\\20261219-205700.bin",
+      "log_bytes": 824701,
+      "log_sha256": "b2f7638c90bc6a75c3658beff587e1e6460de76b600609ef3c53841031fb7470",
+      "fastboot_return": true,
+      "smp_online": "ff/ff",
+      "panics": 0,
+      "smmu_faults": 0,
+      "w51s30_rot_anomalies": 0,
+      "bounds_overflow": 0,
+      "daily_mode_recovery": "ELDEN_RECOVERY DEADLINE_DISABLED session=68df10c50e1b5beb mode=daily; USB RPC + manual shutdown active",
+      "vdog": "EARLY_ARM rc=0 state=1; SMP_ADOPT rc=0 state=1",
+      "dpu_144hz": "ELDEN_DPU_MM0 init=1 ab_kbps=3728793; ELDEN_DPU_165HZ switch=1 hz=120->144 htotal=336 vtotal=3575 latch_us=5936 underrun=0x0; ELDEN_DISPLAY_PACING present hz=144 est_ns=6944444 nom_ns=6944444 err_ns=0",
+      "rot_flips": [
+        "W51S30-ROT_FLIP frame=1 pa=a1c795000 flags=0x2 surf=8/8 glob=8/8 strict=1",
+        "W51S30-ROT_FLIP frame=4 pa=a2ce55000 flags=0x2 surf=36/36 glob=36/36 strict=1",
+        "W51S30-ROT_FLIP frame=16 pa=a1c795000 flags=0x2 surf=54/54 glob=54/54 strict=1"
+      ],
+      "boot_auto_wake": "ELDEN_POWER screen_off=1 state=3 -> ELDEN_HID boot-auto-wake gen=3 rc=0 -> screen_off=0 state=4",
+      "pen": "ELDEN_PEN single-digitizer sink bound report3=80 max-pressure=4095; spi-pen-scan enable=1 model=1 rc=0; eraser-mode=1; spi-bypass rx=1 bytes=109; stop failures=0",
+      "wifi": "ELDEN_ATH12K ba_win=64 addba=1/1 delba=0 drop_nb=0/0/0 stage=4 error=0 bss=32 shutdown=10 config-error=0",
+      "rpc_shutdown": "ELDEN_RPC ACK_COMMITTED -> ELDEN_BACKLIGHT RPC stop=1; original brightness confirmed -> RESET_AFTER_SYNC route=sdam-v7"
+    }
+  ],
+  "stock_restore": {
+    "image": "D:\\Desktop\\Git\\Patch\\Y700-Elden\\signing\\phase5_resign\\boot_signed.img",
+    "sha256": "8b8e72dad85a65d3bf6fc2c6b2a88064d0487e4696ae578e9fd4c46a33565890",
+    "readback_verified": true,
+    "sys_boot_completed": "1",
+    "verifiedbootstate": "green",
+    "slot_suffix": "_a",
+    "root": "uid=0(root) context=u:r:ksu:s0",
+    "battery_percent": 75,
+    "battery_mv": 4029,
+    "battery_temp_c": 18.5,
+    "usb_powered": true,
+    "wifi_on": 1,
+    "wifi_scan_always_enabled": 1,
+    "ble_scan_always_enabled": 1,
+    "screen_off": true
+  }
+}
