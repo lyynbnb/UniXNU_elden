@@ -16,7 +16,7 @@ extern "C" void elden_wifi_net_rx_flush(void) __attribute__((weak));
 namespace {
 static bool wifi_rejoin_enabled(void){
     static int cached=-1;
-    if(cached<0){unsigned v=0u;cached=(PE_parse_boot_argn("elden-wifi-rejoin",&v,sizeof(v))&&v!=0u)?1:0;}
+    if(cached<0){unsigned v=1u;PE_parse_boot_argn("elden-wifi-rejoin",&v,sizeof(v));cached=(v!=0u)?1:0;}
     return cached!=0;
 }
 static constexpr uint32_t kWifiPerfBa=1u<<0,kWifiPerfBusyPoll=1u<<1,kWifiPerfTxBatch=1u<<2;
@@ -44,6 +44,7 @@ static EldenStationProfile profile;
 static unsigned prepared,stopping,disabled,station_began,network_notified;
 static bool profile_pending,profile_set,profile_sent,link_sent,leave_pending,user_leave,query_pending,authorize_pending;
 static bool power_off,power_off_rejoin;
+static uint64_t last_disconnect_ms=0;
 static bool scan_notice,scan_pending;
 static uint64_t control_session,profile_revision,join_revision;
 static uint32_t generation,message_sequence,rx_selection;
@@ -527,16 +528,32 @@ extern "C" int elden_wifi_station_connect(const uint8_t *ssid,size_t bytes,const
     const uint8_t sec=!key_bytes?0:(key_is_pmk?1:3);
     return elden_wifi_station_connect_ex(ssid,bytes,bssid,psk,key_bytes,sec,key_is_pmk);
 }
-extern "C" void elden_wifi_station_disconnect(void){if(!port.context)return;lock();leave_pending=true;user_leave=true;profile_pending=false;if(!power_off)power_off_rejoin=false;unlock();}
+static uint64_t station_now_ms(void){
+    uint64_t cnt=0,frq=0;
+    __asm__ volatile("mrs %0, cntpct_el0\n\tmrs %1, cntfrq_el0":"=r"(cnt),"=r"(frq));
+    return (frq>=1000ULL)?(cnt/(frq/1000ULL)):last_snapshot_ms;
+}
+extern "C" void elden_wifi_station_disconnect(void){
+    if(!port.context)return;
+    lock();
+    if(live||told_up||station_began)last_disconnect_ms=station_now_ms();
+    leave_pending=true;user_leave=true;profile_pending=false;
+    if(!power_off)power_off_rejoin=false;
+    unlock();
+}
 extern "C" void elden_wifi_station_power(int on){
     if(!port.context)return;
     const bool rejoin_fix=wifi_rejoin_enabled();
     if(!on){
         lock();
+        const uint64_t now_ms=station_now_ms();
+        const bool recent_dc=user_leave&&last_disconnect_ms!=0&&now_ms>=last_disconnect_ms&&(now_ms-last_disconnect_ms)<=5000ULL;
         power_off=true;
-        power_off_rejoin=rejoin_fix?(profile_set&&!bad_key&&!user_leave):false;
+        power_off_rejoin=rejoin_fix?(profile_set&&!bad_key&&(!user_leave||recent_dc)):false;
+        const bool saved_rejoin=power_off_rejoin;
         leave_pending=true;user_leave=true;profile_pending=false;
         unlock();
+        notice(803,saved_rejoin?"station power off: rejoin armed":"station power off: rejoin idle");
         return;
     }
     lock();

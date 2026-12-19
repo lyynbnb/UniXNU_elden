@@ -203,6 +203,10 @@ bool ArmDTPlatform::createDeviceNubs (IOService *provider)
   return true;
 }
 
+extern "C" {
+extern void elden_ufs_queue_halt(void) __attribute__((weak_import));
+}
+
 static void platformStageReset (void)
 {
   // PSCI SYSTEM_RESET via the same SMC conduit as the entry reset probe.
@@ -212,6 +216,41 @@ static void platformStageReset (void)
   register uint64_t x3 __asm__ ("x3") = 0;
   __asm__ volatile ("smc #0" : "+r" (x0) : "r" (x1), "r" (x2), "r" (x3) : "memory");
   for (;;) { __asm__ volatile ("wfe"); }
+}
+
+static void platformSystemOff (void)
+{
+  // PSCI 0.2 SYSTEM_OFF (0x84000008): cleanly powers off SM8750 via TZ/PMIC.
+  register uint64_t x0 __asm__ ("x0") = 0x84000008;
+  register uint64_t x1 __asm__ ("x1") = 0;
+  register uint64_t x2 __asm__ ("x2") = 0;
+  register uint64_t x3 __asm__ ("x3") = 0;
+  __asm__ volatile ("smc #0" : "+r" (x0) : "r" (x1), "r" (x2), "r" (x3) : "memory");
+  for (;;) { __asm__ volatile ("wfe"); }
+}
+
+static int armdtHaltRestart (unsigned int type)
+{
+  if (type == kPEHaltCPU || type == kPEUPSDelayHaltCPU) {
+    if (&elden_ufs_queue_halt != nullptr) {
+      elden_ufs_queue_halt ();
+    }
+    IOLog ("ELDEN_PLATFORM haltRestart type=%u -> PSCI SYSTEM_OFF (0x84000008)\n", type);
+    IODelay (20000);
+    platformSystemOff ();
+    return 0;
+  }
+  if (type == kPERestartCPU) {
+    if (&elden_ufs_queue_halt != nullptr) {
+      elden_ufs_queue_halt ();
+    }
+    IOLog ("ELDEN_PLATFORM haltRestart type=%u -> PSCI SYSTEM_RESET (0x84000009)\n", type);
+    IODelay (20000);
+    platformStageReset ();
+    return 0;
+  }
+  // Preserve default return (-1) for panic restart types (4/7) so elden-panic-delay runs untouched.
+  return -1;
 }
 
 bool ArmDTPlatform::configure (IOService *provider)
@@ -305,6 +344,12 @@ bool ArmDTPlatform::configure (IOService *provider)
   PE_parse_boot_argn ("platform-panic", &platformProbe, sizeof (platformProbe));
   if (platformProbe != 0 || platformStage == 4) {
     platformStageReset ();
+  }
+  unsigned psciHalt = 1;
+  PE_parse_boot_argn ("elden-psci-halt", &psciHalt, sizeof (psciHalt));
+  if (psciHalt != 0 && PE_halt_restart == nullptr) {
+    PE_halt_restart = &armdtHaltRestart;
+    IOLog ("ELDEN_PLATFORM PE_halt_restart armed (PSCI SYSTEM_OFF/RESET)\n");
   }
   registerService ();
   if (platformStage == 5) {
