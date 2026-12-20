@@ -364,7 +364,8 @@ def station(data, *, oem_target_pdev=False, oem_tcl_v1=False, shadow_v3=False, c
         const auto kind=netEapolKind(frame+14,bytes-14);
         uint32_t facts[]={kind.message,bytes-14,(uint32_t)dp.txReady,(uint32_t)sta.vdevUp};diag_line("EAPOL_RX message/bytes/TXready/up",facts,4);
         if(n)(void)send_message(session,message,n);"""
-    rx_new="""        if(!sta.vdevUp){m1_last_ms=0;m1_tx_seen=0;m3_seen_flag=false;}
+    rx_new="""        static uint32_t m1_gen=0;
+        if(!sta.vdevUp||m1_gen!=generation){m1_gen=generation;m1_last_ms=0;m1_tx_seen=0;m3_seen_flag=false;}
         uint32_t eapol_bytes=bytes-14;
         const uint32_t eapol_len=4u+(((uint32_t)frame[16]<<8)|frame[17]);
         if(eapol_len>=4&&eapol_len<eapol_bytes)eapol_bytes=eapol_len;

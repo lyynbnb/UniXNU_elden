@@ -41,6 +41,8 @@ extern volatile uint32_t elden_screen_off_state __attribute__((weak_import));
 extern volatile uint32_t elden_dpu_panel_scanout_stopped __attribute__((weak_import));
 extern volatile uint32_t elden_dpu_panel_sleep_in __attribute__((weak_import));
 int elden_hid_request_wake_only(uint32_t expected_screen_off_gen) __attribute__((weak_import));
+void elden_smmu_route_read_lock(void) __attribute__((weak_import));
+void elden_smmu_route_read_unlock(void) __attribute__((weak_import));
 }
 namespace {
 static unsigned lease,smmu_lease;
@@ -119,7 +121,10 @@ static int dma_check(void *p,EldenTouchDmaCheck,uint64_t epoch,unsigned sid,uint
     if(c->fast_mode&&c->streaming&&(c->dma_transfer.completed&63u)!=0u){
         return elden_touch_route_observe_fast(&c->route,epoch);
     }
-    return elden_touch_route_observe(&c->route,epoch);
+    if(&elden_smmu_route_read_lock!=nullptr)elden_smmu_route_read_lock();
+    int rc=elden_touch_route_observe(&c->route,epoch);
+    if(&elden_smmu_route_read_unlock!=nullptr)elden_smmu_route_read_unlock();
+    return rc;
 }
 static int dma_release_proof(void *p,uint64_t epoch){
     Context *c=static_cast<Context *>(p);
@@ -145,7 +150,9 @@ static int prepare_dma(Context *c){
                !__sync_bool_compare_and_swap(&smmu_lease,0u,1u))return -16;
             return 0;},
         [](void *,uint64_t){__atomic_store_n(&smmu_lease,0u,__ATOMIC_RELEASE);},dma_idle};
+    if(&elden_smmu_route_read_lock!=nullptr)elden_smmu_route_read_lock();
     rc=elden_touch_route_attach(&c->route,&io,1,c->dma_memory->txPhysical(),c->dma_memory->rxPhysical(),c->dma_memory->span());
+    if(&elden_smmu_route_read_unlock!=nullptr)elden_smmu_route_read_unlock();
     log("\nELDEN_TOUCH_DMA attach=%d stage=%u writes=%u held=%u poison=%u slot=7 bank=0 tx=%llx rx=%llx bytes=%u\n",
         rc,c->route.stage,c->route.writes,c->route.claimed,c->route.poisoned,
         (unsigned long long)c->dma_memory->txPhysical(),(unsigned long long)c->dma_memory->rxPhysical(),(unsigned)c->dma_memory->span());

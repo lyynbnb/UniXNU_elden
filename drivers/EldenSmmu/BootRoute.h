@@ -37,6 +37,17 @@ int elden_smmu_boot_route_poison(const void *provider);
 int elden_smmu_boot_route_seal(void);
 int elden_smmu_boot_route_expected(uint32_t offset,uint32_t baseline,uint32_t *expected);
 unsigned elden_smmu_boot_route_state(void);
+/* G9-01: Bounded dynamic Apps SMMU route registration for Iris VPU 3.5 (PianoVideo)
+ * strictly restricted to high video bank [64..82] and high video slots [100..127]
+ * with exact SIDs 0x1940/0x1947 (or invalid 0). Serialized against full touch
+ * SMMU snapshot reads via atomic reader-writer lock. Slots 0..99 and banks 0..63
+ * remain permanently immutable. */
+void elden_smmu_route_read_lock(void);
+void elden_smmu_route_read_unlock(void);
+void elden_smmu_video_route_write_lock(void);
+void elden_smmu_video_route_write_unlock(void);
+int elden_smmu_video_route_set_bank(uint32_t bank,uint32_t cbar,uint32_t cba2r);
+int elden_smmu_video_route_set_slot(unsigned idx,uint32_t slot,uint32_t smr,uint32_t s2cr);
 #ifdef __cplusplus
 }
 #endif

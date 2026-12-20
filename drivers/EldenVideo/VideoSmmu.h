@@ -25,6 +25,19 @@
 #include <stdint.h>
 #include "VideoHw.h"
 
+#if defined(__APPLE__)
+#define PIANO_VIDEO_WEAK_HOOK __attribute__((weak_import))
+#else
+#define PIANO_VIDEO_WEAK_HOOK __attribute__((weak))
+#endif
+extern "C" {
+void elden_smmu_video_route_write_lock(void) PIANO_VIDEO_WEAK_HOOK;
+void elden_smmu_video_route_write_unlock(void) PIANO_VIDEO_WEAK_HOOK;
+int elden_smmu_video_route_set_bank(uint32_t bank, uint32_t cbar, uint32_t cba2r) PIANO_VIDEO_WEAK_HOOK;
+int elden_smmu_video_route_set_slot(unsigned idx, uint32_t slot, uint32_t smr, uint32_t s2cr) PIANO_VIDEO_WEAK_HOOK;
+}
+#undef PIANO_VIDEO_WEAK_HOOK
+
 namespace pianovideo {
 namespace vsmmu {
 
@@ -263,6 +276,41 @@ struct Routed {
   bool group[2] = {};          // the group's S2CR was written
 };
 
+// G9-01: RAII serializer & post-write BootRoute publisher so ELDEN_TOUCH_DMA full
+// Apps SMMU snapshots never race with or reject PianoVideo's high bank/slot writes.
+template <class O>
+struct VideoRouteWriteGuard {
+  const Plan &p;
+  O &ops;
+  bool locked = false;
+  bool syncOnExit = false;
+  VideoRouteWriteGuard(const Plan &plan, O &o) : p(plan), ops(o) {
+    if (&elden_smmu_video_route_write_lock != nullptr) {
+      elden_smmu_video_route_write_lock();
+      locked = true;
+    }
+  }
+  ~VideoRouteWriteGuard() {
+    if (syncOnExit) {
+      if (&elden_smmu_video_route_set_bank != nullptr && p.bank < 83u) {
+        (void)elden_smmu_video_route_set_bank(
+            p.bank, ops.rd(kSmmu + cbarOffset(p.bank)), ops.rd(kSmmu + cba2rOffset(p.bank)));
+      }
+      if (&elden_smmu_video_route_set_slot != nullptr) {
+        for (unsigned k = 0; k < 2u; ++k) {
+          if (p.group[k] < 128u) {
+            (void)elden_smmu_video_route_set_slot(
+                k, p.group[k], ops.rd(kSmmu + smrOffset(p.group[k])), ops.rd(kSmmu + s2crOffset(p.group[k])));
+          }
+        }
+      }
+    }
+    if (locked && &elden_smmu_video_route_write_unlock != nullptr) {
+      elden_smmu_video_route_write_unlock();
+    }
+  }
+};
+
 // A stable fingerprint is a checkable no-competition precondition, not an atomic cross-kext lock. Check it again before
 // publishing either SID. Every active S1 bank's TTBR0 and TTBR1 shares the ASID namespace when ASIDPNE reads zero.
 template <class O>
@@ -315,6 +363,8 @@ const char *apply(const Plan &p, uint64_t tablePa, O &ops, Routed &done)
   ops.hw.note("smmu: V3 recheck %s bank %u ASID %u owners %016llx (no cross-kext lock)", conflict ? conflict : "clear", p.bank,
               p.asid, (unsigned long long)before);
   if (conflict) return conflict;
+  VideoRouteWriteGuard<O> routeGuard(p, ops);
+  routeGuard.syncOnExit = true;
   const uint32_t cb = p.cb();
   done.bank = true;
   ops.wr(kSmmu + cb + kSctlr, 0, "smmu bank SCTLR: translation off while programmed");
@@ -405,6 +455,8 @@ template <class O>
 bool teardown(const Plan &p, O &ops, Routed &done)
 {
   if (!done.bank && !done.group[0] && !done.group[1]) return true;
+  VideoRouteWriteGuard<O> routeGuard(p, ops);
+  routeGuard.syncOnExit = true;
   for (unsigned k = 0; k < 2; ++k) {
     if (!done.group[k]) continue;
     ops.wr(kSmmu + smrOffset(p.group[k]), p.smrFound[k] & ~0x80000000u, "smmu release SMR: invalid");

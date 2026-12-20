@@ -15,6 +15,7 @@ static Model m;
 static EldenSmmuBootRoute route={8,7,0x80001401,7,0x1f300,1};
 static void reset(void){
     cases++;state=EldenSmmuBootOpen;owner=NULL;intended=(EldenSmmuBootRoute){0};published=(EldenSmmuBootRoute){0};set_epoch=0;set_count=0;set_mode=0;reservation_ready=0;memset(planned_set,0,sizeof(planned_set));memset(published_set,0,sizeof(published_set));
+    video_rwlock=0;video_bank_active=0;video_bank=0;video_cbar=0;video_cba2r=0;memset(video_slot_active,0,sizeof(video_slot_active));memset(video_slot,0,sizeof(video_slot));memset(video_smr,0,sizeof(video_smr));memset(video_s2cr,0,sizeof(video_s2cr));
     memset(&m,0,sizeof(m));m.cb0=0xe0;
     m.regs[0]=ELDEN_TOUCH_DMA_CR0;m.regs[0x20/4]=ELDEN_TOUCH_DMA_ID0;
     m.regs[0x24/4]=ELDEN_TOUCH_DMA_ID1;m.regs[0x28/4]=ELDEN_TOUCH_DMA_ID2;
@@ -100,7 +101,7 @@ int main(void){
     /* Wave 36r2: ADSP session=1 bypass (0x1001/0x1041/0x1061/0x1081, s2cr=0u -> CB0, bank=0)
      * coexisting with Wi-Fi(1) + Camera(1) + Sensor(4) = 10 routes total. */
     reset();
-    const EldenSmmuBootRoute full10[EldenSmmuBootMaxRoutes]={
+    const EldenSmmuBootRoute full10[10]={
         {8, 7, 0x80001401u, 7u, 0x1f300u, 1u},
         {9, 8, 0x80001c00u, 8u, 0x1f300u, 1u},
         {10, 9, 0x80001003u, 9u, 0x1f300u, 1u},
@@ -112,8 +113,8 @@ int main(void){
         {16, 0, 0x80001061u, 0u, 0u, 0u},
         {17, 0, 0x80001081u, 0u, 0u, 0u},
     };
-    CHECK(!elden_smmu_boot_routes_reserve(&m,1u,full10,EldenSmmuBootMaxRoutes));
-    CHECK(!elden_smmu_boot_routes_commit(&m,1u,full10,EldenSmmuBootMaxRoutes));
+    CHECK(!elden_smmu_boot_routes_reserve(&m,1u,full10,10));
+    CHECK(!elden_smmu_boot_routes_commit(&m,1u,full10,10));
     CHECK(!elden_smmu_boot_route_seal());
     for(unsigned i=0;i<4;i++){
         uint32_t s2cr_exp=0,smr_exp=0;
@@ -141,6 +142,43 @@ int main(void){
     bad_bp[0]=full10[6];bad_bp[0].cbar=0x1f300u;CHECK(elden_smmu_boot_routes_reserve(&m,1u,bad_bp,4)==-22);
     bad_bp[0]=full10[6];bad_bp[0].cba2r=1u;CHECK(elden_smmu_boot_routes_reserve(&m,1u,bad_bp,4)==-22);
     bad_bp[0]=full10[6];bad_bp[1].smr=full10[6].smr;CHECK(elden_smmu_boot_routes_reserve(&m,1u,bad_bp,4)==-22);
+    /* G9-01: Dynamic Iris VPU 3.5 video SMMU route coexistence with ELDEN_TOUCH_DMA */
+    reset();
+    CHECK(!elden_smmu_boot_routes_reserve(&m,1u,full10,10));
+    CHECK(!elden_smmu_boot_routes_commit(&m,1u,full10,10));
+    CHECK(!elden_smmu_boot_route_seal());
+    /* Reject out-of-range banks/slots/SIDs (slots 0..99 and banks 0..63 remain immutable) */
+    CHECK(elden_smmu_video_route_set_bank(0,0x1f300u,1u)==-22);
+    CHECK(elden_smmu_video_route_set_bank(63,0x1f300u,1u)==-22);
+    CHECK(elden_smmu_video_route_set_bank(83,0x1f300u,1u)==-22);
+    CHECK(elden_smmu_video_route_set_bank(81,0x12345u,1u)==-22);
+    CHECK(elden_smmu_video_route_set_slot(0,7,0x80001940u,81u)==-22);
+    CHECK(elden_smmu_video_route_set_slot(0,99,0x80001940u,81u)==-22);
+    CHECK(elden_smmu_video_route_set_slot(0,127,0x80001401u,81u)==-22);
+    CHECK(elden_smmu_video_route_set_slot(2,127,0x80001940u,81u)==-22);
+    /* Valid V3 apply: bank 81 + groups 127 (0x1940) & 126 (0x1947) */
+    elden_smmu_video_route_write_lock();
+    CHECK(!elden_smmu_video_route_set_bank(81u,0x0001f300u,1u));
+    CHECK(!elden_smmu_video_route_set_slot(0u,127u,0x80001940u,81u));
+    CHECK(!elden_smmu_video_route_set_slot(1u,126u,0x80001947u,81u));
+    elden_smmu_video_route_write_unlock();
+    elden_smmu_route_read_lock();
+    uint32_t v_cbar=0,v_cba2r=0,v_smr0=0,v_s2cr0=0,v_smr1=0,v_s2cr1=0;
+    CHECK(!elden_smmu_boot_route_expected(0x1000u+4u*81u,0u,&v_cbar)&&v_cbar==0x0001f300u);
+    CHECK(!elden_smmu_boot_route_expected(0x1800u+4u*81u,0u,&v_cba2r)&&v_cba2r==1u);
+    CHECK(!elden_smmu_boot_route_expected(0x800u+4u*127u,0u,&v_smr0)&&v_smr0==0x80001940u);
+    CHECK(!elden_smmu_boot_route_expected(0xc00u+4u*127u,ELDEN_TOUCH_DMA_UNUSED_S2CR,&v_s2cr0)&&v_s2cr0==81u);
+    CHECK(!elden_smmu_boot_route_expected(0x800u+4u*126u,0u,&v_smr1)&&v_smr1==0x80001947u);
+    CHECK(!elden_smmu_boot_route_expected(0xc00u+4u*126u,ELDEN_TOUCH_DMA_UNUSED_S2CR,&v_s2cr1)&&v_s2cr1==81u);
+    elden_smmu_route_read_unlock();
+    /* Valid V3 teardown with Qualcomm fallback S2CR=0x20000 and kept-S1 bank 81 */
+    elden_smmu_video_route_write_lock();
+    CHECK(!elden_smmu_video_route_set_slot(0u,127u,0u,0x00020000u));
+    CHECK(!elden_smmu_video_route_set_slot(1u,126u,0u,81u));
+    elden_smmu_video_route_write_unlock();
+    CHECK(!elden_smmu_boot_route_expected(0x800u+4u*127u,0u,&v_smr0)&&v_smr0==0u);
+    CHECK(!elden_smmu_boot_route_expected(0xc00u+4u*127u,ELDEN_TOUCH_DMA_UNUSED_S2CR,&v_s2cr0)&&v_s2cr0==0x00020000u);
+    CHECK(!elden_smmu_boot_route_expected(0xc00u+4u*126u,ELDEN_TOUCH_DMA_UNUSED_S2CR,&v_s2cr1)&&v_s2cr1==81u);
     printf("%u boot/route scenarios / %u checks passed; original rejection reproduced; MMIO modeled\n",cases,checks);
     return 0;
 }
