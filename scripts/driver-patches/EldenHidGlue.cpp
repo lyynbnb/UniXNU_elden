@@ -261,9 +261,11 @@ static __attribute__((noinline)) void btnBootAutoWakeTick(uint32_t offState,bool
     static uint8_t settleTicks=0u;
     if(stage>=4u)return;
     if(stage==0u){
-        unsigned en=1u;
+        unsigned en=1u,bench=0u;
         PE_parse_boot_argn("elden-boot-wake",&en,sizeof(en));
-        stage=(en==0u)?4u:1u;
+        PE_parse_boot_argn("elden-gpu-bench",&bench,sizeof(bench));
+        // G10-04: Never burn gen=3 wake slot during CI bench-s29 window.
+        stage=(en==0u||bench!=0u)?4u:1u;
         if(stage>=4u)return;
     }
     if(gPhysButtons.logsEmitted!=0u||gPhysButtons.stableMask!=0u||offState>=8u||wakesSent>=2u){
@@ -681,11 +683,21 @@ extern "C" int elden_hid_request_wake_only(uint32_t off_gen){
     const uint64_t prevNs=__atomic_load_n(&wakeLastNs,__ATOMIC_ACQUIRE);
     if(prevNs!=0ULL && nowNs>=prevNs && (nowNs-prevNs)<kWakeCooldownNs)return -11;
     const uint32_t lastGen=__atomic_load_n(&wakeLastGen,__ATOMIC_ACQUIRE);
-    if(lastGen==cur)return -16;
-    if(!__sync_bool_compare_and_swap(&wakeLastGen,lastGen,cur))return -16;
+    static volatile uint32_t wakeGenRetries=0u;
+    if(lastGen==cur){
+        // G10-04: If an earlier wake_only on this off_gen did not wake the display, allow
+        // bounded retries (up to 6) after a 2.5s cooldown instead of permanently locking DT2W (-16).
+        const uint64_t retryCooldownNs=2500000000ULL;
+        const uint32_t retries=__atomic_load_n(&wakeGenRetries,__ATOMIC_ACQUIRE);
+        if(prevNs==0ULL || nowNs<prevNs || (nowNs-prevNs)<retryCooldownNs || retries>=6u)return -16;
+        if(!__sync_bool_compare_and_swap(&wakeGenRetries,retries,retries+1u))return -16;
+    }else{
+        if(!__sync_bool_compare_and_swap(&wakeLastGen,lastGen,cur))return -16;
+        __atomic_store_n(&wakeGenRetries,0u,__ATOMIC_RELEASE);
+    }
     const int rc=eldenHidRequestPowerInternal(cur);
     if(rc!=0){
-        __sync_bool_compare_and_swap(&wakeLastGen,cur,lastGen);
+        if(lastGen!=cur)__sync_bool_compare_and_swap(&wakeLastGen,cur,lastGen);
         return rc;
     }
     __atomic_store_n(&wakeLastNs,nowNs?nowNs:1ULL,__ATOMIC_RELEASE);

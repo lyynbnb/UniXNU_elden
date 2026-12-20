@@ -31,5 +31,12 @@ int main(void){
     }
     s=captured();elden_bl_trial_begin(&t,&s);sample(&t,1,0);CHECK(!t.valid);
     elden_bl_trial_begin(&t,&s);sample(&t,0,0);sample(&t,0,0);CHECK(!t.valid);
+    /* G10-04: transient flags=0x09 (short=0) with 5/5 clear observations is admitted; flags=0x0a rejected. */
+    s=captured();s.observed_flags=9;elden_bl_trial_begin(&t,&s);
+    for(unsigned n=0;n<5;n++){CHECK(!elden_bl_trial_admitted(&t));sample(&t,n,0);}
+    CHECK(elden_bl_trial_admitted(&t));
+    s=captured();s.observed_flags=10;elden_bl_trial_begin(&t,&s);
+    for(unsigned n=0;n<5;n++)sample(&t,n,0);
+    CHECK(!elden_bl_trial_admitted(&t));
     printf("Settled AW99706 trial: %u checks; no retry after any changed/faulted observation\n",checks);
 }

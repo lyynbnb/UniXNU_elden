@@ -32,7 +32,7 @@ static NSString *elden_file_mod_token(NSString *path, BOOL allowMissing)
         return allowMissing && errno == ENOENT ? @"absent" : nil;
     if (!S_ISREG(st.st_mode))
         return nil;
-    return [NSString stringWithFormat:@"%u:%llu:%lld:%ld.%09ld", (unsigned)st.st_dev, (unsigned long long)st.st_ino,
+    return [NSString stringWithFormat:@"%llu:%lld:%ld.%09ld", (unsigned long long)st.st_ino,
                                       (long long)st.st_size, st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec];
 }
 
@@ -43,7 +43,7 @@ static NSString *elden_file_birth_mod_token(NSString *path, BOOL allowMissing)
         return allowMissing && errno == ENOENT ? @"absent" : nil;
     if (!S_ISREG(st.st_mode))
         return nil;
-    return [NSString stringWithFormat:@"%u:%llu:%ld.%09ld:%ld.%09ld", (unsigned)st.st_dev,
+    return [NSString stringWithFormat:@"%llu:%ld.%09ld:%ld.%09ld",
                                       (unsigned long long)st.st_ino, st.st_birthtimespec.tv_sec,
                                       st.st_birthtimespec.tv_nsec, st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec];
 }
@@ -80,8 +80,8 @@ static NSArray<NSString *> *elden_ls_store_anchors(NSString *internalDaemonRoot)
             NSString *fullPath = [caches stringByAppendingPathComponent:fileName];
             struct stat st;
             if (!lstat(fullPath.fileSystemRepresentation, &st) && S_ISREG(st.st_mode)) {
-                [anchors addObject:[NSString stringWithFormat:@"%@/%@|%u:%llu:%ld.%09ld", uuid, fileName,
-                                                              (unsigned)st.st_dev, (unsigned long long)st.st_ino,
+                [anchors addObject:[NSString stringWithFormat:@"%@/%@|%llu:%ld.%09ld", uuid, fileName,
+                                                              (unsigned long long)st.st_ino,
                                                               st.st_birthtimespec.tv_sec, st.st_birthtimespec.tv_nsec]];
             }
         }

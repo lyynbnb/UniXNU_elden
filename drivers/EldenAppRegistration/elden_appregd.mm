@@ -140,6 +140,30 @@ static BOOL apply(NSString *stage, NSDictionary *entry, NSUUID *uuid, EldenSaveO
     return elden_unregister_builtin_app(entry[kPath], entry[kIdentifier], uuid, observer, error);
 }
 
+static BOOL elden_is_internal_non_launchable_app(NSString *name, NSDictionary *info)
+{
+    if ([info[@"LSBackgroundOnly"] boolValue] || [info[@"LSUIElement"] boolValue])
+        return YES;
+    id tags = info[@"SBAppTags"];
+    if ([tags isKindOfClass:NSArray.class]) {
+        for (id tag in (NSArray *)tags) {
+            if ([tag isKindOfClass:NSString.class] && [(NSString *)tag isEqualToString:@"hidden"])
+                return YES;
+        }
+    }
+    static NSSet<NSString *> *kSkipNames;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        kSkipNames = [NSSet setWithArray:@[
+            @"Setup.app", @"Diagnostics.app", @"WebSheet.app", @"FieldTest.app",
+            @"Sidecar.app", @"PreBoard.app", @"CheckerBoard.app", @"SLGoogleAuth.app",
+            @"SLYahooAuth.app", @"CTCarrierSpaceAuth.app", @"DataActivation.app",
+            @"Magnifier.app", @"AdPlatformsDiagnostics.app", @"AccountAuthenticationDialog.app",
+        ]];
+    });
+    return [kSkipNames containsObject:name];
+}
+
 static unsigned repairRegistrations(NSString *sourceApplications, NSString *applications)
 {
     NSError *error = nil;
@@ -151,6 +175,7 @@ static unsigned repairRegistrations(NSString *sourceApplications, NSString *appl
         os_log_error(logger, "EldenAppRegistration: cannot list %{public}@: %{public}@", sourceApplications, error);
         return 1;
     }
+    const BOOL isDirectApplicationsScan = [sourceApplications isEqualToString:applications];
     EldenSaveObserver *observer = [EldenSaveObserver new];
     unsigned requested = 0;
     unsigned failed = 0;
@@ -163,18 +188,23 @@ static unsigned repairRegistrations(NSString *sourceApplications, NSString *appl
             [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"Info.plist"]];
         NSString *identifier = info[@"CFBundleIdentifier"];
         if (![identifier isKindOfClass:NSString.class] || !identifier.length) {
-            if ([sourceApplications isEqualToString:applications])
+            if (isDirectApplicationsScan)
                 continue;
             ++failed;
             os_log_error(logger, "EldenAppRegistration: cannot read bundle identifier at %{public}@", path);
             continue;
         }
         NSString *pkgType = info[@"CFBundlePackageType"];
-        if ([sourceApplications isEqualToString:applications] &&
+        if (isDirectApplicationsScan &&
             [pkgType isKindOfClass:NSString.class] && pkgType.length &&
             ![pkgType isEqualToString:@"APPL"])
             continue;
-        if (elden_app_registered_at_path(path, identifier))
+        if (isDirectApplicationsScan && elden_is_internal_non_launchable_app(name, info))
+            continue;
+        // G10-05: Skip apps already registered in LaunchServices (at any valid path, e.g.
+        // /Applications, /private/var/staged_system_apps, or /var/containers) so boot never
+        // re-registers built-in apps one-by-one or triggers AMFI MACF storms starving SpringBoard/chronod!
+        if (elden_app_installed(identifier) || elden_app_registered_at_path(path, identifier))
             continue;
         NSUUID *uuid = [NSUUID UUID];
         [observer expect:uuid token:path];
@@ -287,10 +317,23 @@ static int applyJournalOnce(BOOL *canRetry)
     }
     failed += repairRegistrations(kStagedApplications, @"/Applications");
     failed += repairRegistrations(kOverlayApplications, @"/Applications");
-    // H26: When owner-staged-apps=1 bindfs-unions OS /private/var/staged_system_apps directly onto
-    // /Applications, Data's /private/var hides kStagedApplications; scan /Applications directly so
-    // every unioned built-in app (Weather, Notes, Calendar, Freeform, Widgets) registers with lsd!
-    failed += repairRegistrations(@"/Applications", @"/Applications");
+    // G10-05: Only scan /Applications directly if kStagedApplications has no visible .app entries
+    // (bindfs-hidden case), and treat any unregistrable system bundle in /Applications as non-fatal
+    // so steady-state saves cleanly on first boot instead of triggering 3x retry storms every boot!
+    NSArray<NSString *> *stagedList = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:kStagedApplications error:nil];
+    BOOL hasStagedApps = NO;
+    for (NSString *entryName in stagedList) {
+        if ([entryName.pathExtension isEqualToString:@"app"]) {
+            hasStagedApps = YES;
+            break;
+        }
+    }
+    if (!hasStagedApps) {
+        const unsigned directFailed = repairRegistrations(@"/Applications", @"/Applications");
+        if (directFailed) {
+            os_log(logger, "EldenAppRegistration: /Applications best-effort scan skipped %u unregistrable bundles", directFailed);
+        }
+    }
     if (!failed && !elden_register_installer_handler(&error)) {
         ++failed;
         os_log_error(logger, "EldenAppRegistration: document handler registration failed: %{public}@", error);

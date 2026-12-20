@@ -8,7 +8,8 @@ typedef struct { bool valid; unsigned samples; } EldenBlSettledTrial;
 static inline void elden_bl_trial_begin(EldenBlSettledTrial *t,const EldenAw99706 *s){
     t->samples=0;t->valid=s->failed&&!s->ready&&s->error==EldenBlFault&&s->writes==0&&
         s->observed_id==7&&s->observed_mode==0x65&&s->observed_hi==6&&s->observed_lo==0x3d&&
-        s->observed_config==0xf8&&s->observed_open==0x3c&&s->observed_short==0&&s->observed_flags==8&&s->observed_cfg7==5;
+        s->observed_config==0xf8&&s->observed_open==0x3c&&s->observed_short==0&&
+        (s->observed_flags==8||s->observed_flags==9)&&s->observed_cfg7==5;
 }
 static inline void elden_bl_trial_sample(EldenBlSettledTrial *t,unsigned ms,int rc,
         unsigned open,unsigned shorted,unsigned flags,unsigned config,unsigned hi,unsigned lo){

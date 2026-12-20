@@ -114,7 +114,7 @@ def station(data, *, oem_target_pdev=False, oem_tcl_v1=False, shadow_v3=False, c
     ))
     edits.append((
         '        if(f->eapol&&live&&!dp.txReady){unlock();return;}',
-        '        if(f->eapol&&live&&(!dp.txReady||!tx_ready_ms||rx_now-tx_ready_ms<300ull)){unlock();return;}',
+        '        if(f->eapol&&live&&(!dp.txReady||!tx_ready_ms||rx_now-tx_ready_ms<50ull)){unlock();return;}',
     ))
     if oem_target_pdev or oem_tcl_v1:
         dp_state = 'static Dp dp;'
@@ -186,7 +186,8 @@ def station(data, *, oem_target_pdev=False, oem_tcl_v1=False, shadow_v3=False, c
         'static uint64_t control_session,profile_revision,join_revision;',
         'static uint64_t control_session,profile_revision,join_revision;\n'
         'static uint64_t rx_now,tx_ready_ms,m1_last_ms;\n'
-        'static uint32_t m1_tx_seen;\n'
+        'static uint32_t m1_tx_seen,m1_pend_len,m1_pend_gen;\n'
+        'static uint8_t m1_pend_src[6],m1_pend_pdu[512];\n'
         'static bool m3_seen_flag;'
     ))
     edits.append((
@@ -339,7 +340,18 @@ def station(data, *, oem_target_pdev=False, oem_tcl_v1=False, shadow_v3=False, c
     ))
     edits.append((
         '    dpPoll(dp,{owner_io.owner,owner_io.read,owner_io.write},receive);',
-        '    rx_now=now;static bool aged_snap_logged;if(dp.txReady&&sta.vdevUp){if(!tx_ready_ms)tx_ready_ms=now;}else{tx_ready_ms=0;aged_snap_logged=false;}'
+        '    rx_now=now;static bool aged_snap_logged;if(dp.txReady&&sta.vdevUp){if(!tx_ready_ms)tx_ready_ms=now;'
+        'if(m1_pend_len&&!m3_seen_flag&&!m1_last_ms){'
+        'lock();const uint64_t rsess=control_session;const uint32_t rgen=generation;unlock();'
+        'if(rsess&&rgen==m1_pend_gen){'
+        'uint8_t rmsg[PIANO_WIFI_8021X_MSG_MAX];'
+        'const uint32_t rn=netBuildEapolRx(rmsg,sizeof(rmsg),++message_sequence,rgen,m1_pend_src,m1_pend_pdu,m1_pend_len);'
+        'const uint32_t rlen=m1_pend_len;m1_pend_len=0;'
+        'const int rrc=rn?send_message(rsess,rmsg,rn):-11;'
+        'if(rrc==0){m1_last_ms=now;m1_tx_seen=dp.st.txEapol;}'
+        'const uint32_t rv[]={rlen,(uint32_t)rrc,rgen,(uint32_t)dp.txReady};diag_line("EAPOL_M1_REPLAY len/rc/gen/ready",rv,4);'
+        '}else if(!rsess||rgen!=m1_pend_gen){m1_pend_len=0;}}'
+        '}else{tx_ready_ms=0;aged_snap_logged=false;}'
         '{static unsigned short txAge[80];for(unsigned bi=0;bi<kDpTxBuffers&&bi<80;++bi){if(dp.tx[bi].busy){if(txAge[bi]<65535u&&++txAge[bi]==120u){'
         'const uint32_t av[]={bi,txAge[bi],dp.st.txFrames,dp.st.txCompletions};diag_line("TX_SLOT_AGED bi/age/txF/txC",av,4);'
         'if(bi==0u&&!aged_snap_logged){aged_snap_logged=true;'
@@ -365,7 +377,7 @@ def station(data, *, oem_target_pdev=False, oem_tcl_v1=False, shadow_v3=False, c
         uint32_t facts[]={kind.message,bytes-14,(uint32_t)dp.txReady,(uint32_t)sta.vdevUp};diag_line("EAPOL_RX message/bytes/TXready/up",facts,4);
         if(n)(void)send_message(session,message,n);"""
     rx_new="""        static uint32_t m1_gen=0;
-        if(!sta.vdevUp||m1_gen!=generation){m1_gen=generation;m1_last_ms=0;m1_tx_seen=0;m3_seen_flag=false;}
+        if(!sta.vdevUp||m1_gen!=generation){if(m1_gen!=generation){m1_gen=generation;m1_pend_len=0;}m1_last_ms=0;m1_tx_seen=0;m3_seen_flag=false;}
         uint32_t eapol_bytes=bytes-14;
         const uint32_t eapol_len=4u+(((uint32_t)frame[16]<<8)|frame[17]);
         if(eapol_len>=4&&eapol_len<eapol_bytes)eapol_bytes=eapol_len;
@@ -375,10 +387,18 @@ def station(data, *, oem_target_pdev=False, oem_tcl_v1=False, shadow_v3=False, c
         if(is_m1){
             const uint64_t m1_guard=4000ull;
             const bool tx_inflight=dp.st.txEapol>dp.st.txCompletions&&m1_last_ms&&(rx_now-m1_last_ms<4000ull);
+            const bool early_hold=session&&(!dp.txReady||!sta.vdevUp)&&!m3_seen_flag&&!m1_last_ms&&eapol_bytes<=sizeof(m1_pend_pdu);
+            if(early_hold){
+                for(unsigned i=0;i<6;++i)m1_pend_src[i]=frame[6+i];
+                for(unsigned i=0;i<eapol_bytes;++i)m1_pend_pdu[i]=frame[14+i];
+                m1_pend_len=eapol_bytes;m1_pend_gen=generation;
+                const uint32_t hv[]={eapol_bytes,(uint32_t)dp.txReady,(uint32_t)sta.vdevUp,generation};
+                diag_line("EAPOL_M1_HOLD bytes/ready/up/gen",hv,4);return;
+            }
             const bool skip=!session||!dp.txReady||!sta.vdevUp||m3_seen_flag||tx_inflight||(m1_last_ms&&rx_now-m1_last_ms<m1_guard);
             if(skip){const uint32_t sv[]={(uint32_t)(session!=0),(uint32_t)dp.txReady,(uint32_t)sta.vdevUp,(uint32_t)(m1_last_ms?rx_now-m1_last_ms:0)};diag_line("EAPOL_M1_SKIP sess/ready/up/dt",sv,4);return;}
         }
-        if(is_m3)m3_seen_flag=true;
+        if(is_m3){m3_seen_flag=true;m1_pend_len=0;}
         uint8_t message[PIANO_WIFI_8021X_MSG_MAX];
         const uint32_t n=netBuildEapolRx(message,sizeof(message),++message_sequence,generation,frame+6,frame+14,eapol_bytes);
         const auto kind=netEapolKind(frame+14,eapol_bytes);
@@ -389,7 +409,7 @@ def station(data, *, oem_target_pdev=False, oem_tcl_v1=False, shadow_v3=False, c
     edits.append((
         '    if(pending&&connected&&sent&&ready&&(!station_began||staFinished(sta))){',
         '    static uint64_t first_join_ready_ms=0;\n'
-        '    if(pending&&connected&&sent&&ready&&!station_began&&!first_join_ready_ms){first_join_ready_ms=now+1500ull;}\n'
+        '    if(pending&&connected&&sent&&ready&&!station_began&&!first_join_ready_ms){first_join_ready_ms=now+400ull;}\n'
         '    if(pending&&connected&&sent&&ready&&(!station_began||staFinished(sta))&&(station_began||now>=first_join_ready_ms)){',
     ))
     edits.append((
@@ -481,7 +501,7 @@ def station(data, *, oem_target_pdev=False, oem_tcl_v1=False, shadow_v3=False, c
         '                profile_pending=true;profile_sent=false;profile_offered=false;profile_ready=false;\n'
         '                link_sent=false;authorize_pending=false;netKeysReset(keys);group_completed=false;\n'
         '                dpTxStop(dp);for(uint32_t ti=0;ti<kDpTxBuffers;++ti)dp.tx[ti].busy=false;\n'
-        '                tx_target_pdev=0;tx_ready_ms=0;m1_last_ms=0;m1_tx_seen=0;m3_seen_flag=false;\n'
+        '                tx_target_pdev=0;tx_ready_ms=0;m1_last_ms=0;m1_tx_seen=0;m1_pend_len=0;m3_seen_flag=false;\n'
         '                armed=true;\n'
         '            }\n'
         '            unlock();\n'
