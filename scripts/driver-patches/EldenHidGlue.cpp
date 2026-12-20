@@ -250,11 +250,14 @@ static int btnSampleRaw(uint32_t *outMask){
 }
 extern "C" int elden_hid_request_wake_only(uint32_t off_gen);
 static __attribute__((noinline)) void btnBootAutoWakeTick(uint32_t offState,bool screenOff){
-    // H26b: SpringBoard briefly flashes Lock Screen at state=4 then immediately sleeps at state=7
-    // on every cold boot when no HID/button event has occurred yet. Emit ONE guarded wake_only(7)
-    // after 240ms settle so Lock Screen stays lit cleanly; kill-switch: elden-boot-wake=0.
+    // G8-03 (H30): Cold boot on 120Hz/165Hz can sleep twice before Lock Screen stabilizes
+    // (early state=3 AND SpringBoard state=7 ~100ms after state=4). Allow up to 2 guarded
+    // wake_only calls while offState < 8 and no physical button has fired; kill-switch:
+    // elden-boot-wake=0.
     static uint8_t stage=0u;
+    static uint8_t wakesSent=0u;
     static uint32_t targetGen=0u;
+    static uint32_t lastWokenGen=0u;
     static uint8_t settleTicks=0u;
     if(stage>=4u)return;
     if(stage==0u){
@@ -263,12 +266,11 @@ static __attribute__((noinline)) void btnBootAutoWakeTick(uint32_t offState,bool
         stage=(en==0u)?4u:1u;
         if(stage>=4u)return;
     }
-    if(gPhysButtons.logsEmitted!=0u||gPhysButtons.stableMask!=0u||offState>=8u){
+    if(gPhysButtons.logsEmitted!=0u||gPhysButtons.stableMask!=0u||offState>=8u||wakesSent>=2u){
         stage=4u;
         return;
     }
     if(stage==1u){
-        // H28/H29 (G6-4): handle both H27's state=3 boot-sleep and H26b's state=4->7 boot-sleep.
         if(screenOff&&offState>=1u){
             targetGen=offState;
             settleTicks=0u;
@@ -277,21 +279,27 @@ static __attribute__((noinline)) void btnBootAutoWakeTick(uint32_t offState,bool
             stage=2u;
         }
     }else if(stage==2u){
-        if(screenOff&&offState>=3u){
+        if(screenOff&&offState>=3u&&offState>lastWokenGen){
             targetGen=offState;
             settleTicks=0u;
             stage=3u;
         }
     }else if(stage==3u){
         if(!screenOff||offState!=targetGen){
-            stage=4u;
+            // Screen woke on its own or generation advanced; stay armed in stage=2
+            // until offState >= 8 or 2 wakes sent so subsequent state=7 sleep still wakes!
+            stage=2u;
+            settleTicks=0u;
             return;
         }
         if(++settleTicks>=3u){
-            stage=4u;
+            lastWokenGen=offState;
+            ++wakesSent;
+            stage=(wakesSent>=2u||offState>=7u)?4u:2u;
+            settleTicks=0u;
             const int wrc=elden_hid_request_wake_only(offState);
-            char line[96];
-            snprintf(line,sizeof(line),"\nELDEN_HID boot-auto-wake gen=%u rc=%d\n",offState,wrc);
+            char line[112];
+            snprintf(line,sizeof(line),"\nELDEN_HID boot-auto-wake gen=%u wake=%u rc=%d\n",offState,(unsigned)wakesSent,wrc);
             say(line);
         }
     }

@@ -365,7 +365,7 @@ index f8df540..b245868 100644
 +            volatile uint64_t *l2e=0,*l2t=0;
 +            status=l2_entry(a,state,visibility,va,0,&l2e,&l2t,r);if(status!=ArmSmmu4KSuccess)goto poisoned;
 +            if(map && l2e && *l2e==0) {
-+                *l2e=block_descriptor(&changes[i],va);++r->descriptor_writes;++r->l2_blocks_mapped;
++                *l2e=block_descriptor(&changes[i],va);++r->descriptor_writes;__atomic_fetch_add(&elden_smmu_huge_stats[0],1u,__ATOMIC_RELAXED);
 +                if(l2t!=last_l2) {
 +                    if(last_l2) {if(visibility->publish_table_page(visibility->cookie,last_l2,4096)) {status=ArmSmmu4KIoError;goto poisoned;} ++r->published_pages;}
 +                    last_l2=l2t;
@@ -373,7 +373,7 @@ index f8df540..b245868 100644
 +                offset+=BLOCK_2M;continue;
 +            }
 +            if(!map && l2e && ((*l2e)&3u)==1u) {
-+                *l2e=0;++r->descriptor_writes;++r->l2_blocks_unmapped;unmapped_large=1;
++                *l2e=0;++r->descriptor_writes;__atomic_fetch_add(&elden_smmu_huge_stats[1],1u,__ATOMIC_RELAXED);unmapped_large=1;
 +                if(l2t!=last_l2) {
 +                    if(last_l2) {if(visibility->publish_table_page(visibility->cookie,last_l2,4096)) {status=ArmSmmu4KIoError;goto poisoned;} ++r->published_pages;}
 +                    last_l2=l2t;
@@ -407,7 +407,7 @@ index f8df540..b245868 100644
 +                }
 +                if(visibility->publish_table_page(visibility->cookie,l3page,4096)) {status=ArmSmmu4KIoError;goto poisoned;}
 +                ++r->published_pages;
-+                *l2e=physical|3u;++r->descriptor_writes;++r->l2_blocks_split;unmapped_large=1;
++                *l2e=physical|3u;++r->descriptor_writes;__atomic_fetch_add(&elden_smmu_huge_stats[2],1u,__ATOMIC_RELAXED);unmapped_large=1;
 +                if(l2t!=last_l2) {
 +                    if(last_l2) {if(visibility->publish_table_page(visibility->cookie,last_l2,4096)) {status=ArmSmmu4KIoError;goto poisoned;} ++r->published_pages;}
 +                    last_l2=l2t;
@@ -425,7 +425,7 @@ index f8df540..b245868 100644
 +        if(map) {
 +            const uint64_t desc=descriptor(&changes[i],va);
 +            *entry=desc;++r->descriptor_writes;
-+            if((desc&CONTIG_BIT) && ((va&(CONTIG_64K-1))==0))++r->l3_contiguous_runs;
++            if((desc&CONTIG_BIT) && ((va&(CONTIG_64K-1))==0))__atomic_fetch_add(&elden_smmu_huge_stats[3],1u,__ATOMIC_RELAXED);
 +        } else {
 +            const uint64_t prev=*entry;
 +            *entry=0;++r->descriptor_writes;
@@ -478,15 +478,3 @@ index f8df540..b245868 100644
      }
      if(observed) {
          ArmSmmu4KProgramResult after;
-diff --git a/ArmSmmu4KLive.h b/ArmSmmu4KLive.h
-index 240ddb7..ed99322 100644
---- a/ArmSmmu4KLive.h
-+++ b/ArmSmmu4KLive.h
-@@ -57,6 +57,7 @@ typedef struct {
-     unsigned complete,translation_removed,must_retain_resources;
-     unsigned whole_verification;   /* this update proved the whole region (a region's first) */
-     ArmSmmu4KProgramResult synchronization;
-+    size_t l2_blocks_mapped,l2_blocks_unmapped,l2_blocks_split,l3_contiguous_runs;
- } ArmSmmu4KLiveResult;
- /* Prepare an INACTIVE empty native4K arena over its root table (config.table_physical, a zeroed page of arena->pages). No other
-  * table exists yet: a map allocates the tables its walk needs, publishes each before linking it and keeps it for the arena's life

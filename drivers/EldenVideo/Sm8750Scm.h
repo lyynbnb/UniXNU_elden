@@ -4,6 +4,24 @@
 #ifndef SM8750_SCM_H
 #define SM8750_SCM_H
 #include <stdint.h>
+/* G8-00b: Namespace all EldenVideo SCM symbols to PianoVideoScm* so libEldenVideo.a
+ * never collides with libEldenGpu.a:Sm8750GpuZap.o's global _Sm8750ScmCall! */
+#define Sm8750ScmInit               PianoVideoScmInit
+#define Sm8750ScmSetIrqAttached     PianoVideoScmSetIrqAttached
+#define Sm8750ScmCall               PianoVideoScmCall
+#define Sm8750ScmFastCall           PianoVideoScmFastCall
+#define Sm8750ScmIsAvailable        PianoVideoScmIsAvailable
+#define Sm8750ScmProbeGpu           PianoVideoScmProbeGpu
+#define Sm8750ScmWaitqInfo          PianoVideoScmWaitqInfo
+#define Sm8750ScmGpuInitRegs        PianoVideoScmGpuInitRegs
+#define Sm8750ScmSetGpuSmmuAperture PianoVideoScmSetGpuSmmuAperture
+#define Sm8750ScmPasIsSupported     PianoVideoScmPasIsSupported
+#define Sm8750ScmPasInitImage       PianoVideoScmPasInitImage
+#define Sm8750ScmPasMemSetup        PianoVideoScmPasMemSetup
+#define Sm8750ScmPasAuthAndReset    PianoVideoScmPasAuthAndReset
+#define Sm8750ScmPasSetRemoteState  PianoVideoScmPasSetRemoteState
+#define Sm8750ScmWaitqIrq           PianoVideoScmWaitqIrq
+#define Sm8750ScmSmcInstruction     PianoVideoScmSmcInstruction
 #ifdef __cplusplus
 extern "C" {
 #endif
