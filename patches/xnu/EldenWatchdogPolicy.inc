@@ -83,6 +83,87 @@ static void w29x32_init_oid(struct sysctl_oid *oid, const char *name, int kind,
  * Do NOT also invoke dormant wave30d bind_vfsops elden_rtc_register_monotonic_sysctls(). */
 volatile int elden_monotonic_clock_owner = 0;
 
+/* Wave 52-S7: Reclaim disk1s1 (2 GiB Data partition) by purging CrashReporter dumps &
+ * os_log Persist/Special/HighVolume/Signpost files. Fixes ENOSPC (err 28) causing
+ * Preferences exit & Spotlight crash-loop. Pure scalar, 0 FP/SIMD. Kill-switch: elden-no-disk-clean=1. */
+static __attribute__((noinline)) void
+elden_w52_reclaim_dir_files(proc_t p, user_addr_t scratch, const char *dir_path,
+    uint8_t *kbuf, char *fpath, size_t fpath_sz, unsigned *unlinked)
+{
+    size_t plen = strlen(dir_path) + 1;
+    if (plen > 0x200) return;
+    if (copyout(dir_path, scratch, plen) != 0) return;
+    int32_t fd = -1, res = 0;
+    struct open_args op = {.path = scratch, .flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW, .mode = 0};
+    if (open(p, &op, &fd) != 0) return;
+    int64_t pos = 0;
+    int err = copyout(&pos, scratch + 0x200, sizeof(pos));
+    for (unsigned iter = 0; !err && iter < 128; ++iter) {
+        user_ssize_t nread = 0;
+        struct getdirentries64_args gd = {
+            .fd = fd, .buf = scratch + 0x210, .bufsize = 2048, .position = scratch + 0x200
+        };
+        err = getdirentries64(p, &gd, &nread);
+        if (err || nread <= 0 || nread > 2048) break;
+        if (copyin(scratch + 0x210, kbuf, (size_t)nread) != 0) break;
+        size_t off = 0;
+        while (off + 21 <= (size_t)nread) {
+            uint16_t reclen = 0, namlen = 0;
+            memcpy(&reclen, kbuf + off + 16, sizeof(reclen));
+            memcpy(&namlen, kbuf + off + 18, sizeof(namlen));
+            uint8_t dtype = kbuf[off + 20];
+            if (reclen < 21 || off + reclen > (size_t)nread) break;
+            if (dtype != 4 && namlen > 0 && (size_t)namlen < (size_t)reclen - 21) {
+                const char *nm = (const char *)(kbuf + off + 21);
+                if (!(namlen == 1 && nm[0] == '.') && !(namlen == 2 && nm[0] == '.' && nm[1] == '.')) {
+                    int n = snprintf(fpath, fpath_sz, "%s/%.*s", dir_path, (int)namlen, nm);
+                    if (n > 0 && (size_t)n + 1 <= 0x200 && copyout(fpath, scratch, (size_t)n + 1) == 0) {
+                        struct unlink_args ul = {.path = scratch};
+                        if (unlink(p, &ul, &res) == 0) (*unlinked)++;
+                    }
+                }
+            }
+            off += reclen;
+        }
+    }
+    struct close_args cl = {.fd = fd};
+    (void)sys_close(p, &cl, &res);
+}
+
+static __attribute__((noinline)) void
+elden_w52_reclaim_disk1s1(proc_t p, user_addr_t scratch)
+{
+    extern volatile uint32_t native_data_persist_state;
+    unsigned no_clean = 0;
+    if (PE_parse_boot_argn("elden-no-disk-clean", &no_clean, sizeof(no_clean)) && no_clean != 0) {
+        return;
+    }
+    unsigned force_clean = 0;
+    (void)PE_parse_boot_argn("elden-disk-clean", &force_clean, sizeof(force_clean));
+    if (native_data_persist_state == 2u && force_clean == 0u) {
+        printf("ELDEN_DISK_CLEAN skipped=1 reason=persistent-110g\n");
+        return;
+    }
+    static const char *const kCleanDirs[7] = {
+        "/private/var/mobile/Library/Logs/CrashReporter",
+        "/private/var/mobile/Library/Logs/CrashReporter/Retired",
+        "/private/var/logs/CrashReporter",
+        "/private/var/db/diagnostics/Persist",
+        "/private/var/db/diagnostics/Special",
+        "/private/var/db/diagnostics/HighVolume",
+        "/private/var/db/diagnostics/Signpost",
+    };
+    uint8_t *kbuf = (uint8_t *)kalloc_data(2048 + 448, Z_WAITOK);
+    if (!kbuf) return;
+    char *fpath = (char *)(kbuf + 2048);
+    unsigned unlinked = 0;
+    for (unsigned di = 0; di < 7u; ++di) {
+        elden_w52_reclaim_dir_files(p, scratch, kCleanDirs[di], kbuf, fpath, 448, &unlinked);
+    }
+    kfree_data(kbuf, 2048 + 448);
+    printf("ELDEN_DISK_CLEAN unlinked=%u dirs=7\n", unlinked);
+}
+
 /* Wave 42-05: Ensure Keychains/installd/protected/trustd/vm dirs exist and are writable
  * on persistent LUN0 Data without mutating the 99:99 anonymous data-seed.json fixture.
  * Default-on with 0 B boot-arg kill-switch: elden-no-appleid-fix=1. Pure scalar, 0 FP/SIMD. */
@@ -128,6 +209,65 @@ static __attribute__((noinline)) void elden_w42_05_appleid_dir_perms(proc_t p, u
         (skip_aid || w42_err == 0) ? 1 : 0, skip_aid, pstate, chmod_ok, w42_err);
 }
 
+/* Wave 52-S18: Auto-stage gpuaddon lib/libEldenInstallPolicy.dylib -> /usr/lib/ via
+ * readonly union bindfs mount (/private/var/ngpu/lib -> /usr/lib) when present on Data.
+ * Pure scalar ARM64 (-mgeneral-regs-only, 0 FP/SIMD, 0 new locks, +0 B default boot-args). */
+static volatile int elden_install_policy_stage_status = -1;
+static volatile int elden_install_policy_mount_stage = 0;
+
+static __attribute__((noinline)) void elden_w52_s18_stage_install_policy_dylib(proc_t p, user_addr_t scratch) {
+    static const char src_dir[] = "/private/var/ngpu/lib";
+    static const char src_file[] = "/private/var/ngpu/lib/libEldenInstallPolicy.dylib";
+    static const char dst_dir[] = "/usr/lib";
+    static const char dst_file[] = "/usr/lib/libEldenInstallPolicy.dylib";
+    vfs_context_t ctx = vfs_context_current();
+    vnode_t vp = NULLVP;
+    int err = vnode_lookup(src_file, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
+    if (err != 0) {
+        __atomic_store_n(&elden_install_policy_stage_status, err, __ATOMIC_RELEASE);
+        printf("ELDEN_INSTALL_POLICY_STAGE present=0 mount_stage=0 status=%d\n", err);
+        return;
+    }
+    struct vnode_attr va;
+    VATTR_INIT(&va);
+    VATTR_WANTED(&va, va_data_size);
+    VATTR_WANTED(&va, va_mode);
+    VATTR_WANTED(&va, va_uid);
+    VATTR_WANTED(&va, va_gid);
+    err = vnode_getattr(vp, &va, ctx);
+    uint64_t fsize = (!err && VATTR_IS_SUPPORTED(&va, va_data_size)) ? va.va_data_size : 0ULL;
+    if (err || vnode_vtype(vp) != VREG || fsize == 0ULL || fsize > (2ULL * 1024ULL * 1024ULL)) {
+        vnode_put(vp);
+        int st = err ? err : EINVAL;
+        __atomic_store_n(&elden_install_policy_stage_status, st, __ATOMIC_RELEASE);
+        printf("ELDEN_INSTALL_POLICY_STAGE present=0 bytes=%llu mount_stage=0 status=%d\n",
+            (unsigned long long)fsize, st);
+        return;
+    }
+    int mode_err = 0;
+    if (!VATTR_IS_SUPPORTED(&va, va_mode) || (va.va_mode & 07777u) != 0555u ||
+        !VATTR_IS_SUPPORTED(&va, va_uid) || va.va_uid != 0u ||
+        !VATTR_IS_SUPPORTED(&va, va_gid) || va.va_gid != 0u) {
+        struct vnode_attr va_set;
+        VATTR_INIT(&va_set);
+        VATTR_SET(&va_set, va_mode, 0555);
+        VATTR_SET(&va_set, va_uid, 0);
+        VATTR_SET(&va_set, va_gid, 0);
+        mode_err = vnode_setattr(vp, &va_set, ctx);
+    }
+    vnode_put(vp);
+    vp = NULLVP;
+
+    volatile int lib_stage = 0;
+    volatile int lib_status = -1;
+    native_gpu_addon_mount(p, scratch, 0x800, src_dir, sizeof(src_dir), dst_dir, sizeof(dst_dir),
+        "/usr/lib/dyld", dst_file, &lib_stage, &lib_status);
+    __atomic_store_n(&elden_install_policy_mount_stage, lib_stage, __ATOMIC_RELAXED);
+    __atomic_store_n(&elden_install_policy_stage_status, lib_status, __ATOMIC_RELEASE);
+    printf("ELDEN_INSTALL_POLICY_STAGE present=1 bytes=%llu mode_err=%d mount_stage=%d status=%d\n",
+        (unsigned long long)fsize, mode_err, lib_stage, lib_status);
+}
+
 static void w29x32_register_monotonic_clock(void) {
     if (__atomic_exchange_n(&w29x32_mono_registered, 1, __ATOMIC_ACQ_REL)) return;
     clock_sec_t cs = 0;
@@ -169,6 +309,7 @@ static int w29x30_has_sub(const char *s, unsigned len, const char *sub) {
 /* Wave 42 (W42-03): Zero-spam lock-free proc_prepareexit crash-loop counter & serial health/exits RPC.
  * Replaces expired ew29x30-diag date scanner. Pure scalar ARM64, 0 FP/SIMD, 0 new locks, 0 boot-args. */
 #define ELDEN_W42_EXIT_SLOTS 32u
+#define ELDEN_W42_PINNED_SLOTS 12u
 struct elden_w42_exit_slot {
     volatile uint32_t state;     /* 0=empty, 1=claiming, 2=ready */
     char name[32];
@@ -184,6 +325,7 @@ static struct elden_w42_exit_slot elden_w42_exit_table[ELDEN_W42_EXIT_SLOTS];
 static volatile uint64_t elden_w42_total_exits;
 static volatile uint64_t elden_w42_sig_exits;
 static volatile uint64_t elden_w42_cs_killed;
+static volatile uint32_t elden_w42_app_exit_logs;
 static volatile int elden_w42_rot_unlinked;
 static volatile int elden_w42_policy_status_cache = -1;
 
@@ -193,6 +335,21 @@ static int elden_w42_name_eq(const char *a, const char *b) {
         if (a[i] == '\0') return 1;
     }
     return 1;
+}
+
+/* Wave 52-S8 (H11 Preferences/UI exit-telemetry fix): reserve slots 0..11 for
+ * critical UI/system processes so early-boot one-shots cannot starve ELDEN_HEALTH
+ * into false 0/0 readings, and rate-limit serial ELDEN_APP_EXIT on UI app exits. */
+static int elden_w42_pinned_index(const char *name) {
+    static const char *const pinned[ELDEN_W42_PINNED_SLOTS] = {
+        "SpringBoard", "backboardd", "Preferences", "MobileNotes",
+        "MobileSafari", "Spotlight", "MobileTimer", "securityd",
+        "trustd", "locationd", "bluetoothd", "wifid",
+    };
+    for (unsigned i = 0; i < ELDEN_W42_PINNED_SLOTS; ++i) {
+        if (elden_w42_name_eq(name, pinned[i])) return (int)i;
+    }
+    return -1;
 }
 
 void elden_w42_record_process_exit(int pid, const char *name, int rv,
@@ -213,23 +370,49 @@ void elden_w42_record_process_exit(int pid, const char *name, int rv,
     if (sig != 0u) __atomic_fetch_add(&elden_w42_sig_exits, 1ULL, __ATOMIC_RELAXED);
     if ((csflags & 0x01000000u) != 0u) __atomic_fetch_add(&elden_w42_cs_killed, 1ULL, __ATOMIC_RELAXED);
 
-    int idx = -1;
-    for (unsigned i = 0; i < ELDEN_W42_EXIT_SLOTS; ++i) {
-        if (__atomic_load_n(&elden_w42_exit_table[i].state, __ATOMIC_ACQUIRE) == 2u &&
-            elden_w42_name_eq(elden_w42_exit_table[i].name, key)) {
-            idx = (int)i;
-            break;
+    int pin = elden_w42_pinned_index(key);
+    if (pin >= 0 && pin <= 6 && (rv != 0 || sig != 0u || ns != 0u)) {
+        uint32_t nlog = __atomic_fetch_add(&elden_w42_app_exit_logs, 1u, __ATOMIC_RELAXED);
+        if (nlog < 16u) {
+            printf("ELDEN_APP_EXIT name=%s pid=%d rv=0x%x sig=%u ns=%u code=0x%llx cs=0x%x\n",
+                key, pid, rv, sig, ns, (unsigned long long)code, csflags);
         }
     }
-    if (idx < 0) {
-        for (unsigned i = 0; i < ELDEN_W42_EXIT_SLOTS; ++i) {
+
+    int idx = -1;
+    if (pin >= 0) {
+        uint32_t st = __atomic_load_n(&elden_w42_exit_table[pin].state, __ATOMIC_ACQUIRE);
+        if (st == 2u) {
+            idx = pin;
+        } else {
             uint32_t expected = 0u;
-            if (__atomic_compare_exchange_n(&elden_w42_exit_table[i].state, &expected, 1u,
+            if (__atomic_compare_exchange_n(&elden_w42_exit_table[pin].state, &expected, 1u,
                     0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-                for (unsigned c = 0; c < 32u; ++c) elden_w42_exit_table[i].name[c] = key[c];
-                __atomic_store_n(&elden_w42_exit_table[i].state, 2u, __ATOMIC_RELEASE);
+                for (unsigned c = 0; c < 32u; ++c) elden_w42_exit_table[pin].name[c] = key[c];
+                __atomic_store_n(&elden_w42_exit_table[pin].state, 2u, __ATOMIC_RELEASE);
+                idx = pin;
+            } else if (__atomic_load_n(&elden_w42_exit_table[pin].state, __ATOMIC_ACQUIRE) == 2u) {
+                idx = pin;
+            }
+        }
+    } else {
+        for (unsigned i = ELDEN_W42_PINNED_SLOTS; i < ELDEN_W42_EXIT_SLOTS; ++i) {
+            if (__atomic_load_n(&elden_w42_exit_table[i].state, __ATOMIC_ACQUIRE) == 2u &&
+                elden_w42_name_eq(elden_w42_exit_table[i].name, key)) {
                 idx = (int)i;
                 break;
+            }
+        }
+        if (idx < 0) {
+            for (unsigned i = ELDEN_W42_PINNED_SLOTS; i < ELDEN_W42_EXIT_SLOTS; ++i) {
+                uint32_t expected = 0u;
+                if (__atomic_compare_exchange_n(&elden_w42_exit_table[i].state, &expected, 1u,
+                        0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                    for (unsigned c = 0; c < 32u; ++c) elden_w42_exit_table[i].name[c] = key[c];
+                    __atomic_store_n(&elden_w42_exit_table[i].state, 2u, __ATOMIC_RELEASE);
+                    idx = (int)i;
+                    break;
+                }
             }
         }
     }
@@ -524,7 +707,7 @@ static __attribute__((noinline)) void
 elden_poster_snap_clean_w28k(proc_t p, user_addr_t scratch)
 {
     static const char marker_dir[] = "/private/var/mobile/Library/Caches";
-    static const char marker_path[] = "/private/var/mobile/Library/Caches/.elden_poster_snap_clean_w28r";
+    static const char marker_path[] = "/private/var/mobile/Library/Caches/.elden_poster_snap_clean_h19";
     static const char apps_dir[] = "/private/var/mobile/Containers/Data/Application";
     static const char poster_id[] = "com.apple.PosterBoard";
     static const char *const desc_kinds[3] = {"descriptors", "staticdescriptors", "configurations"};
@@ -659,6 +842,154 @@ elden_poster_snap_clean_w28k(proc_t p, user_addr_t scratch)
     printf("ELDEN_POSTER_SNAP clean=1 marker=w28r removed=%u runtime=%u bundles=%u err=%d\n", removed, rt_removed, bundle_removed, clean_err);
 }
 
+/* Wave 52-S4: Pure-scalar 1-shot idempotent LaunchServices reseed for staged system apps
+ * (Notes, Freeform, Weather, Calendar, Reminders, Maps, Books).
+ * Pure ARM64 scalar, 0 FP/SIMD, heap-allocated working buffer (stack <= 512 B),
+ * 0 hardcoded UUIDs, +0 B boot-args (default enabled once; kill-switch: elden-ls-reseed=0). */
+struct elden_ls_reseed_ctx {
+    uint8_t dirbuf[2048];
+    char uuids[128][64];
+    char caches_dir[320];
+    char fpath[448];
+};
+
+static int
+elden_ls_has_suffix(const char *s, size_t slen, const char *suf, size_t suflen)
+{
+    if (!s || !suf || slen < suflen) return 0;
+    return strncmp(s + (slen - suflen), suf, suflen) == 0;
+}
+
+static __attribute__((noinline)) void
+elden_ls_unlink_csstores(proc_t p, user_addr_t scratch, const char *caches_dir,
+    uint8_t *kbuf, char *fpath, size_t fpath_sz, unsigned *unlinked)
+{
+    static const char ls_prefix[] = "com.apple.LaunchServices-";
+    const size_t ls_prefix_len = sizeof(ls_prefix) - 1;
+    size_t plen = strlen(caches_dir) + 1;
+    if (plen > 0x200) return;
+    if (copyout(caches_dir, scratch, plen) != 0) return;
+    int32_t fd = -1, res = 0;
+    struct open_args op = {.path = scratch, .flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW, .mode = 0};
+    if (open(p, &op, &fd) != 0) return;
+    int64_t pos = 0;
+    int err = copyout(&pos, scratch + 0x200, sizeof(pos));
+    for (unsigned iter = 0; !err && iter < 32; ++iter) {
+        user_ssize_t nread = 0;
+        struct getdirentries64_args gd = {
+            .fd = fd, .buf = scratch + 0x210, .bufsize = 2048, .position = scratch + 0x200
+        };
+        err = getdirentries64(p, &gd, &nread);
+        if (err || nread <= 0 || nread > 2048) break;
+        if (copyin(scratch + 0x210, kbuf, (size_t)nread) != 0) break;
+        size_t off = 0;
+        while (off + 21 <= (size_t)nread) {
+            uint16_t reclen = 0, namlen = 0;
+            memcpy(&reclen, kbuf + off + 16, sizeof(reclen));
+            memcpy(&namlen, kbuf + off + 18, sizeof(namlen));
+            uint8_t dtype = kbuf[off + 20];
+            if (reclen < 21 || off + reclen > (size_t)nread) break;
+            if (dtype != 4 && namlen > ls_prefix_len && (size_t)namlen < (size_t)reclen - 21) {
+                const char *nm = (const char *)(kbuf + off + 21);
+                if (strncmp(nm, ls_prefix, ls_prefix_len) == 0 &&
+                    (elden_ls_has_suffix(nm, (size_t)namlen, ".csstore", 8) ||
+                     elden_ls_has_suffix(nm, (size_t)namlen, ".csstore-shm", 12) ||
+                     elden_ls_has_suffix(nm, (size_t)namlen, ".csstore-wal", 12))) {
+                    int n = snprintf(fpath, fpath_sz, "%s/%.*s", caches_dir, (int)namlen, nm);
+                    if (n > 0 && (size_t)n + 1 <= 0x200 && copyout(fpath, scratch, (size_t)n + 1) == 0) {
+                        struct unlink_args ul = {.path = scratch};
+                        if (unlink(p, &ul, &res) == 0) (*unlinked)++;
+                    }
+                }
+            }
+            off += reclen;
+        }
+    }
+    struct close_args cl = {.fd = fd};
+    (void)sys_close(p, &cl, &res);
+}
+
+static __attribute__((noinline)) void
+elden_ls_reseed_v1(proc_t p, user_addr_t scratch)
+{
+    static const char marker_dir[] = "/private/var/db";
+    static const char marker_path[] = "/private/var/db/.elden_ls_reseed_h26";
+    static const char daemon_root[] = "/private/var/mobile/Containers/Data/InternalDaemon";
+    static const char dm_dir[] = "/private/var/datamigrator";
+    static const char dm_sentinel[] = "/private/var/datamigrator/migrate";
+    int32_t res = 0;
+    int ls_reseed = 1;
+    PE_parse_boot_argn("elden-ls-reseed", &ls_reseed, sizeof(ls_reseed));
+    if (ls_reseed == 0) {
+        printf("ELDEN_LS_RESEED unlinked=0 migrate=0 marker=-1\n");
+        return;
+    }
+    if (copyout(marker_path, scratch, sizeof(marker_path)) == 0) {
+        struct open_args chk = {.path = scratch, .flags = O_RDONLY | O_NOFOLLOW, .mode = 0};
+        int32_t mfd = -1;
+        if (open(p, &chk, &mfd) == 0) {
+            struct close_args cl = {.fd = mfd};
+            (void)sys_close(p, &cl, &res);
+            printf("ELDEN_LS_RESEED unlinked=0 migrate=0 marker=1\n");
+            return;
+        }
+    }
+    struct elden_ls_reseed_ctx *c = (struct elden_ls_reseed_ctx *)kalloc_data(sizeof(*c), Z_WAITOK);
+    if (!c) {
+        printf("ELDEN_LS_RESEED unlinked=0 migrate=0 marker=%d\n", -ENOMEM);
+        return;
+    }
+    unsigned unlinked = 0;
+    unsigned uuid_cnt = 0;
+    int list_err = elden_psnap_list_dir(p, scratch, daemon_root, c->dirbuf,
+        &c->uuids[0][0], sizeof(c->uuids[0]), 128, &uuid_cnt, 1);
+    for (unsigned i = 0; !list_err && i < uuid_cnt; ++i) {
+        int n = snprintf(c->caches_dir, sizeof(c->caches_dir),
+            "%s/%s/Library/Caches", daemon_root, c->uuids[i]);
+        if (n <= 0 || (size_t)n >= sizeof(c->caches_dir)) continue;
+        elden_ls_unlink_csstores(p, scratch, c->caches_dir, c->dirbuf,
+            c->fpath, sizeof(c->fpath), &unlinked);
+    }
+    kfree_data(c, sizeof(*c));
+    int migrate_ok = 0;
+    if (copyout(dm_dir, scratch, sizeof(dm_dir)) == 0) {
+        struct mkdir_args md = {.path = scratch, .mode = 0755};
+        int md_err = mkdir(p, &md, &res);
+        if (md_err == 0 || md_err == EEXIST) {
+            if (copyout(dm_sentinel, scratch, sizeof(dm_sentinel)) == 0) {
+                struct open_args op = {.path = scratch, .flags = O_WRONLY | O_CREAT | O_NOFOLLOW, .mode = 0644};
+                int32_t sfd = -1;
+                if (open(p, &op, &sfd) == 0) {
+                    struct fsync_args sy = {.fd = sfd};
+                    (void)fsync(p, &sy, &res);
+                    struct close_args cl = {.fd = sfd};
+                    (void)sys_close(p, &cl, &res);
+                    migrate_ok = 1;
+                }
+            }
+        }
+    }
+    int marker_ok = 0;
+    if (migrate_ok == 1 && (list_err == 0 || list_err == ENOENT)) {
+        if (copyout(marker_dir, scratch, sizeof(marker_dir)) == 0) {
+            struct mkdir_args md = {.path = scratch, .mode = 0755};
+            (void)mkdir(p, &md, &res);
+        }
+        if (copyout(marker_path, scratch, sizeof(marker_path)) == 0) {
+            struct open_args mk = {.path = scratch, .flags = O_WRONLY | O_CREAT | O_NOFOLLOW, .mode = 0644};
+            int32_t mfd = -1;
+            if (open(p, &mk, &mfd) == 0) {
+                struct fsync_args sy = {.fd = mfd};
+                (void)fsync(p, &sy, &res);
+                struct close_args cl = {.fd = mfd};
+                (void)sys_close(p, &cl, &res);
+                marker_ok = 1;
+            }
+        }
+    }
+    printf("ELDEN_LS_RESEED unlinked=%u migrate=%d marker=%d\n", unlinked, migrate_ok, marker_ok);
+}
+
 static __attribute__((noinline)) int
 elden_watchdog_policy(proc_t p, user_addr_t scratch)
 {
@@ -666,7 +997,7 @@ elden_watchdog_policy(proc_t p, user_addr_t scratch)
     PE_parse_boot_argn("elden-disable-watchdogd", &enabled, sizeof(enabled));
     if (enabled != 1) return 0;
     if (native_owner_data_status != 0 || native_owner_data_readonly != 0 ||
-        native_owner_data_seed_size != UINT64_C(2147483648)) return EINVAL;
+        (native_owner_data_seed_size != UINT64_C(2147483648) && native_owner_data_seed_size != UINT64_C(118111600640))) return EINVAL;
     static const char directory[] = "/private/var/db/com.apple.xpc.launchd";
     static const char path[] = "/private/var/db/com.apple.xpc.launchd/disabled.plist";
     static const char marker[] = "/private/var/db/com.apple.xpc.launchd/disabled.migrated";
@@ -689,11 +1020,44 @@ elden_watchdog_policy(proc_t p, user_addr_t scratch)
         "<key>com.apple.suggestd</key><true/>"
         "<key>com.apple.healthd</key><true/>"
         "</dict></plist>\n";
+    static const char policy_unported_prefs_safe[] = "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>"
+        "<key>com.apple.watchdogd</key><true/>"
+        "<key>com.apple.softwareupdateservicesd</key><true/>"
+        "<key>com.apple.fairplayd.A2</key><true/>"
+        "<key>com.apple.lskdd</key><true/>"
+        "<key>com.apple.audiomxd</key><true/>"
+        "<key>com.apple.mobile.obliteration</key><true/>"
+        "<key>com.apple.passd</key><true/>"
+        "<key>com.apple.WebBookmarks.webbookmarksd</key><true/>"
+        "</dict></plist>\n";
+    /* Wave 52-S16 opt-in elden-audiomxd=1: enable com.apple.audiomxd for BT A2DP (AW88461/AW86937 stay locked). */
+    static const char policy_unported_prefs_safe_audiomxd[] = "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>"
+        "<key>com.apple.watchdogd</key><true/>"
+        "<key>com.apple.softwareupdateservicesd</key><true/>"
+        "<key>com.apple.fairplayd.A2</key><true/>"
+        "<key>com.apple.lskdd</key><true/>"
+        "<key>com.apple.mobile.obliteration</key><true/>"
+        "<key>com.apple.passd</key><true/>"
+        "<key>com.apple.WebBookmarks.webbookmarksd</key><true/>"
+        "</dict></plist>\n";
     int unported = 0;
     if (!PE_parse_boot_argn("elden-disable-unported-services", &unported, sizeof(unported)))
         PE_parse_boot_argn("edus", &unported, sizeof(unported));
     if (unported != 0 && unported != 1) return EINVAL;
-    const char *policy = unported ? policy_unported : policy_basic;
+    /* Wave 52-S9 (P0-1 Preferences 0x8badf00d fix): default-on lean 8-service policy matching
+     * 21H461 ios-on-switch-lmao (re-enables coreduetd/contextstored/duetexpertd/biomesyncd/
+     * liveactivitiesd/suggestd/healthd while keeping all 8 safety/mute/AKS/OTA guardrails off).
+     * Instant rollback fuse: elden-prefs-unban=0 restores 15-service w42-lean11. */
+    unsigned prefs_unban = 1u;
+    PE_parse_boot_argn("elden-prefs-unban", &prefs_unban, sizeof(prefs_unban));
+    int audiomxd_en = 0;
+    (void)PE_parse_boot_argn("elden-audiomxd", &audiomxd_en, sizeof(audiomxd_en));
+    audiomxd_en = (audiomxd_en == 1) ? 1 : 0;
+    const char *policy = !unported ? policy_basic :
+        (prefs_unban ? (audiomxd_en ? policy_unported_prefs_safe_audiomxd : policy_unported_prefs_safe) : policy_unported);
+    printf("ELDEN_PREFS_POLICY unban=%u audiomxd=%u svcs=%u\n",
+        prefs_unban ? 1u : 0u, (unsigned)audiomxd_en,
+        !unported ? 1u : (prefs_unban ? (audiomxd_en ? 7u : 8u) : 15u));
     size_t policy_bytes = strlen(policy);
     if (policy_bytes > 0x1000) return EINVAL;
 
@@ -750,16 +1114,25 @@ done:
             else if(error==EEXIST && reused){error=0;}
         }
     }
-    static const char mg_cache[] =
-        "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist";
-    int mg_unlink_err = copyout(mg_cache, scratch, sizeof(mg_cache));
-    if (!mg_unlink_err) {
-        struct unlink_args ul = {.path = scratch};
-        mg_unlink_err = unlink(p, &ul, &result);
+    {
+        extern volatile uint32_t native_data_persist_state;
+        unsigned mg_clean = 0;
+        (void)PE_parse_boot_argn("elden-mg-clean", &mg_clean, sizeof(mg_clean));
+        if (native_data_persist_state != 2u || mg_clean == 1u) {
+            static const char mg_cache[] =
+                "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist";
+            int mg_unlink_err = copyout(mg_cache, scratch, sizeof(mg_cache));
+            if (!mg_unlink_err) {
+                struct unlink_args ul = {.path = scratch};
+                mg_unlink_err = unlink(p, &ul, &result);
+            }
+            printf("ELDEN_BOOT mobilegestalt cache cleanup unlink=%d (%s)\n",
+                mg_unlink_err,
+                mg_unlink_err == 0 ? "removed" : (mg_unlink_err == ENOENT ? "absent" : "err"));
+        } else {
+            printf("ELDEN_BOOT mobilegestalt cache cleanup skipped=1 (persistent)\n");
+        }
     }
-    printf("ELDEN_BOOT mobilegestalt cache cleanup unlink=%d (%s)\n",
-        mg_unlink_err,
-        mg_unlink_err == 0 ? "removed" : (mg_unlink_err == ENOENT ? "absent" : "err"));
     static const char tz_dir[] = "/private/var/db/timezone";
     static const char tz_zi_link[] = "/private/var/db/timezone/zoneinfo";
     static const char tz_zi_target[] = "/usr/share/zoneinfo.default";
@@ -813,6 +1186,7 @@ done:
     printf("ELDEN_BOOT timezone=Asia/Hong_Kong ok=%d err=%d zi_err=%d def_ok=%d\n",
         (tz_err == 0 && tz_zi_err == 0) ? 1 : 0, tz_err, tz_zi_err, tz_def_ok);
     elden_poster_snap_clean_w28k(p, scratch);
+    elden_ls_reseed_v1(p, scratch);
     /* Wave 29u: Zero MDM Managed Preferences; one-time clean (marker=w29v) of stale
      * MDM + user keyboard/InputModePreferences/Accessibility plists. Pure scalar, 0 FP/SIMD. */
     {
@@ -961,7 +1335,8 @@ done:
         printf("ELDEN_ROT_PREFS_RESET persist=%u clean=%d marker=w42 sb_unlinked=%d\n",
             (unsigned)pstate, rot_clean, sb_ul);
     }
-    /* Wave 29x30: Enable com.apple.locationd.Motion Debug/Persist logging (from gts7xlwifi) */
+    /* Wave 29x30 (graduated default-off 2026-12-20): Gate com.apple.locationd.Motion
+     * Debug/Persist logging behind elden-motion-debug=1 to avoid constant os_log disk spam. */
     {
         static const char *const mdirs[] = {
             "/private/var/preferences",
@@ -972,33 +1347,46 @@ done:
         static const char mbody[] =
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>DEFAULT-OPTIONS</key><dict><key>Level</key><dict>"
             "<key>Enable</key><string>Debug</string><key>Persist</key><string>Debug</string></dict></dict></dict></plist>\n";
-        int merr = 0;
-        for (unsigned mi = 0; mi < 3u && !merr; ++mi) {
-            int32_t mr = 0;
-            merr = copyout(mdirs[mi], scratch, strlen(mdirs[mi]) + 1);
-            if (!merr) {
-                struct mkdir_args md = {.path = scratch, .mode = 0755};
-                merr = mkdir(p, &md, &mr);
-                if (merr == EEXIST) merr = 0;
-            }
-        }
-        if (!merr) merr = copyout(mpath, scratch, sizeof(mpath));
-        if (!merr) {
-            int32_t mfd = -1, mcr = 0;
-            struct open_args mop = {.path = scratch, .flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, .mode = 0644};
-            merr = open(p, &mop, &mfd);
-            if (!merr) {
-                merr = copyout(mbody, scratch + 0x200, sizeof(mbody) - 1);
+        unsigned motion_dbg = 0;
+        (void)PE_parse_boot_argn("elden-motion-debug", &motion_dbg, sizeof(motion_dbg));
+        if (motion_dbg == 1u) {
+            int merr = 0;
+            for (unsigned mi = 0; mi < 3u && !merr; ++mi) {
+                int32_t mr = 0;
+                merr = copyout(mdirs[mi], scratch, strlen(mdirs[mi]) + 1);
                 if (!merr) {
-                    user_ssize_t mw = 0;
-                    struct write_args mwr = {.fd = mfd, .cbuf = scratch + 0x200, .nbyte = sizeof(mbody) - 1};
-                    merr = write(p, &mwr, &mw);
+                    struct mkdir_args md = {.path = scratch, .mode = 0755};
+                    merr = mkdir(p, &md, &mr);
+                    if (merr == EEXIST) merr = 0;
                 }
-                struct close_args mcl = {.fd = mfd};
-                (void)sys_close(p, &mcl, &mcr);
             }
+            if (!merr) merr = copyout(mpath, scratch, sizeof(mpath));
+            if (!merr) {
+                int32_t mfd = -1, mcr = 0;
+                struct open_args mop = {.path = scratch, .flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, .mode = 0644};
+                merr = open(p, &mop, &mfd);
+                if (!merr) {
+                    merr = copyout(mbody, scratch + 0x200, sizeof(mbody) - 1);
+                    if (!merr) {
+                        user_ssize_t mw = 0;
+                        struct write_args mwr = {.fd = mfd, .cbuf = scratch + 0x200, .nbyte = sizeof(mbody) - 1};
+                        merr = write(p, &mwr, &mw);
+                    }
+                    struct close_args mcl = {.fd = mfd};
+                    (void)sys_close(p, &mcl, &mcr);
+                }
+            }
+            printf("ELDEN_MOTION_LOG_PLIST enabled=1 err=%d\n", merr);
+        } else {
+            int uerr = copyout(mpath, scratch, sizeof(mpath));
+            if (!uerr) {
+                struct unlink_args mul = {.path = scratch};
+                int32_t mur = 0;
+                uerr = unlink(p, &mul, &mur);
+                if (uerr == ENOENT) uerr = 0;
+            }
+            printf("ELDEN_MOTION_LOG_PLIST enabled=0 cleanup_err=%d\n", uerr);
         }
-        printf("ELDEN_MOTION_LOG_PLIST err=%d\n", merr);
     }
     /* Wave 37s1: BootUUID check & cleanup of stale /private/var/db/timed/com.apple.timed.plist */
     {
@@ -1073,14 +1461,16 @@ done:
         }
         printf("ELDEN_TIMED_CACHE keep=%d unlink_err=%d\n", keep_timed, timed_ul_err);
     }
+    elden_w52_reclaim_disk1s1(p, scratch);
     elden_w42_05_appleid_dir_perms(p, scratch);
+    elden_w52_s18_stage_install_policy_dylib(p, scratch);
     w29x32_register_monotonic_clock();
     elden_watchdog_policy_status=error;
     __atomic_store_n(&elden_w42_policy_status_cache, error, __ATOMIC_RELAXED);
-    printf("ELDEN_BOOT watchdog launch policy status=%d reused=%d unported-services=%d (w42-lean11:15svc=guardrails+obliteration+passd+webbookmarksd+contextstored+suggestd+healthd+coreduetd+audiomxd=disabled; perfpower+nsurlsessiond+nehelper+commcenter+ids+bluetoothd+locationd+chronod=enabled)\n",error,reused,unported);
+    printf("ELDEN_BOOT watchdog launch policy status=%d reused=%d unported-services=%d audiomxd=%s (w52s18-lean11)\n",error,reused,unported,(unported && !audiomxd_en)?"disabled":"enabled");
     return error;
 }
 
 /* Wave 28t + Wave 47 A9: Board-static kernel-only boot-args + dev-kernel perf disables
  * (frees 270 B external boot-args: 597 -> 327/1023 B; DarwinBoot cmdline still overrides all keys). */
-char PE_builtin_boot_args[] = "offline-mobile-graphics-load offline-legacy-register offline-legacy-phase=4 offline-legacy-gop offline-legacy-pm offline-legacy-validate offline-legacy-transfer offline-legacy-cpu-present elden-adsp=2 elden-pmic elden-ucsi-init=2 elden-usb-icl=2 elden-charge-control elden-battery elden-key-events elden-key-state=2 elden-hid elden-touch=7 elden-touch-hid elden-touch-helper elden-touch-id-base elden-disable-watchdogd elden-thermal=3 elden-icon-cpu elden-pcie-root elden-wlan-power elden-pcie-full-on elden-wcn-power=4 owner-staged-apps=1 sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040 native-ufs-root sheng-vsync=120 sheng-vsync-fixed edus sheng-smp armcpu-self-ipi fbwc epe esm ewt sdp=2 edw ert epn emo=2 etw elden-gpu elden-gpu-hz=1050000000 sheng-gpu-addon ecp=4 elden-ui-replay=1 elden-frame-preview=1 elden-buttons=1 elden-dt2w=1 elden-touch-fast=1";
+char PE_builtin_boot_args[] = "offline-mobile-graphics-load offline-legacy-register offline-legacy-phase=4 offline-legacy-gop offline-legacy-pm offline-legacy-validate offline-legacy-transfer offline-legacy-cpu-present elden-adsp=2 elden-pmic elden-ucsi-init=2 elden-usb-icl=2 elden-charge-control elden-battery elden-key-events elden-key-state=2 elden-hid elden-touch=7 elden-touch-hid elden-touch-helper elden-touch-id-base elden-disable-watchdogd elden-thermal=3 elden-pcie-root elden-wlan-power elden-pcie-full-on elden-wcn-power=4 owner-staged-apps=1 sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040 native-ufs-root sheng-vsync=120 sheng-vsync-fixed edus sheng-smp armcpu-self-ipi fbwc epe esm ewt sdp=2 edw ert epn emo=2 etw elden-gpu elden-gpu-hz=1050000000 sheng-gpu-addon ecp=4 elden-buttons=1 elden-dt2w=1 elden-touch-fast=1";

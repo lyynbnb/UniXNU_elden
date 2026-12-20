@@ -268,9 +268,16 @@ static __attribute__((noinline)) void btnBootAutoWakeTick(uint32_t offState,bool
         return;
     }
     if(stage==1u){
-        if(offState>=4u&&!screenOff)stage=2u;
+        // H28/H29 (G6-4): handle both H27's state=3 boot-sleep and H26b's state=4->7 boot-sleep.
+        if(screenOff&&offState>=1u){
+            targetGen=offState;
+            settleTicks=0u;
+            stage=3u;
+        }else if(offState>=2u&&!screenOff){
+            stage=2u;
+        }
     }else if(stage==2u){
-        if(screenOff&&offState>=5u){
+        if(screenOff&&offState>=3u){
             targetGen=offState;
             settleTicks=0u;
             stage=3u;

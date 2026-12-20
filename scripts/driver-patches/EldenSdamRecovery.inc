@@ -248,9 +248,12 @@ static struct {
 } gEldenDeadline;
 static uint64_t eldenDeadlineCounter(void){uint64_t n;__asm__ volatile("mrs %0,cntpct_el0":"=r"(n));return n;}
 static bool eldenDeadlineDataReady(void){
-  // Deliberately unavailable to the unqualified persistent-Data branch.
-  return native_data_persist_state==0&&(native_owner_data_seed_size==536870912ULL||native_owner_data_seed_size==2147483648ULL||native_owner_data_seed_size==118111600640ULL)&&
-    native_owner_cache_status==0&&native_owner_data_status==0&&elden_recovery_armed();
+  // B1-K8: match elden_recovery_rpc_ready() — allow both RAM Data and fenced persistent Data (storeMode()==2).
+  bool dataQualified=native_data_persist_state==0&&(native_owner_data_seed_size==536870912ULL||native_owner_data_seed_size==2147483648ULL||native_owner_data_seed_size==118111600640ULL);
+#if defined(ELDEN_DATA_STORE) && ELDEN_DATA_STORE
+  dataQualified=dataQualified||elden_data_rpc_ready();
+#endif
+  return dataQualified&&native_owner_cache_status==0&&native_owner_data_status==0&&elden_recovery_armed();
 }
 extern "C" unsigned elden_recovery_deadline_remaining(void){
   const unsigned st=__atomic_load_n(&gEldenDeadline.state,__ATOMIC_ACQUIRE);
@@ -265,7 +268,7 @@ static void eldenDeadlineWorker(void *,wait_result_t){
   while(eldenDeadlineCounter()<gEldenDeadline.expires)IOSleep(100);
   if(current_processor()!=gEldenDeadline.processor||!eldenDeadlineDataReady()){
     __atomic_store_n(&gEldenDeadline.state,3u,__ATOMIC_RELEASE);
-    eldenSdamLog("\nELDEN_RECOVERY DEADLINE_HOLD: RAM Data or processor qualification lost\n");
+    eldenSdamLog("\nELDEN_RECOVERY DEADLINE_HOLD: data store or processor qualification lost\n");
     thread_terminate(current_thread());return;
   }
   if(!elden_reboot_deadline_commit(&gEldenRpcState)){
@@ -281,8 +284,10 @@ static void eldenStartRecoveryDeadline(void){
   PE_parse_boot_argn("elden-autoreturn",&seconds,sizeof(seconds));
   if(PE_parse_boot_argn("elden-deadline",&overrideSec,sizeof(overrideSec))&&overrideSec)seconds=overrideSec;
   if(!seconds){
+    gEldenDeadline.processor=current_processor();
+    gEldenDeadline.expires=0;
     __atomic_store_n(&gEldenDeadline.state,5u,__ATOMIC_RELEASE);
-    char line[140];snprintf(line,sizeof(line),"\nELDEN_RECOVERY DEADLINE_DISABLED session=%s mode=daily; USB RPC + manual shutdown active\n",gEldenSdam.session);eldenSdamLog(line);
+    char line[160];snprintf(line,sizeof(line),"\nELDEN_RECOVERY DEADLINE_DISABLED session=%s mode=daily; USB RPC + manual shutdown active\n",gEldenSdam.session);eldenSdamLog(line);
     return;
   }
   if(seconds<90||seconds>3600){eldenSdamLog("\nELDEN_RECOVERY DEADLINE_REFUSED: seconds outside 90..3600\n");return;}
@@ -291,7 +296,7 @@ static void eldenStartRecoveryDeadline(void){
   if(kernel_thread_start(eldenDeadlineWorker,nullptr,&t)!=KERN_SUCCESS){
     __atomic_store_n(&gEldenDeadline.state,0u,__ATOMIC_RELEASE);eldenSdamLog("\nELDEN_RECOVERY DEADLINE_REFUSED: worker allocation\n");return;
   }
-  thread_deallocate(t);char line[140];snprintf(line,sizeof(line),"\nELDEN_RECOVERY DEADLINE_ARMED session=%s seconds=%u RAM-only; independent of USB\n",gEldenSdam.session,seconds);eldenSdamLog(line);
+  thread_deallocate(t);char line[140];snprintf(line,sizeof(line),"\nELDEN_RECOVERY DEADLINE_ARMED session=%s seconds=%u persistent-safe; independent of USB\n",gEldenSdam.session,seconds);eldenSdamLog(line);
 }
 extern "C" void elden_rpc_halt(void){
   if(__atomic_load_n(&gEldenRpcState,__ATOMIC_ACQUIRE)!=2||__atomic_load_n(&gEldenSdam.armed,__ATOMIC_ACQUIRE)!=1)return;

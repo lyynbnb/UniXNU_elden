@@ -19,6 +19,7 @@
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
 void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
+void piano_video_static_init(void) __asm__("__GLOBAL__sub_I_PianoVideo.cpp") __attribute__((weak_import));
 IOService *native_legacy_display_allocate(void);
 kern_return_t OSKextLoadKextWithIdentifier(const char *);
 int elden_recovery_armed(void);
@@ -275,6 +276,45 @@ void native_legacy_display_late_probe(void) {
 #ifdef ELDEN_POWER_INSPECT_BUILD
         elden_power_inspect_start();
 #endif
+        {
+            unsigned videoGate=0;
+            if(PE_parse_boot_argn("elden-video",&videoGate,sizeof(videoGate)) && videoGate!=0 &&
+               &piano_video_static_init!=nullptr) {
+                static auto videoWorker=[](void *arg,wait_result_t){
+                    const unsigned gate=(unsigned)(uintptr_t)arg;
+                    void *vh=OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+                    int vmeta=-1;
+                    bool attached=false,started=false;
+                    if(vh){
+                        piano_video_static_init();
+                        vmeta=OSMetaClass::postModLoad(vh);
+                    }
+                    if(vmeta==0){
+                        OSDictionary *pmatch=IOService::serviceMatching("IOPlatformExpertDevice");
+                        IOService *plat=pmatch?IOService::waitForMatchingService(pmatch,5000000000ULL):nullptr;
+                        OSSafeReleaseNULL(pmatch);
+                        OSObject *obj=OSMetaClass::allocClassWithName("PianoVideo");
+                        IOService *vid=OSDynamicCast(IOService,obj);
+                        if(plat && vid && vid->init()){
+                            SInt32 vscore=0;
+                            if(vid->probe(plat,&vscore)==vid){
+                                attached=vid->attach(plat);
+                                if(attached)started=vid->start(plat);
+                                if(!started && attached)vid->detach(plat);
+                            }
+                        }
+                        if(!started && obj)obj->release();
+                        OSSafeReleaseNULL(plat);
+                    }
+                    report("\nELDEN_VIDEO late-start gate=%u meta=%d attached=%u started=%u\n",
+                        gate,vmeta,attached,started);
+                    thread_terminate(current_thread());
+                };
+                thread_t vt=nullptr;
+                if(kernel_thread_start(videoWorker,(void *)(uintptr_t)videoGate,&vt)==KERN_SUCCESS)
+                    thread_deallocate(vt);
+            }
+        }
         return;
     }
     activeDisplay=nullptr;qualifiedMapping=nullptr;
