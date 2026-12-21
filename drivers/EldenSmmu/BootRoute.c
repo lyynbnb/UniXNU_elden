@@ -10,6 +10,9 @@ static uint64_t set_epoch;static unsigned set_count,set_mode,reservation_ready;
 static volatile uint32_t video_rwlock;
 static uint32_t video_bank_active,video_bank,video_cbar,video_cba2r;
 static uint32_t video_slot_active[2],video_slot[2],video_smr[2],video_s2cr[2];
+/* G11-USB-COEX: Strictly scoped Apple USB xDCI (eusb=apple) high-bank lease. */
+static uint32_t usb_bank_active,usb_bank,usb_cbar,usb_cba2r;
+static uint32_t usb_slot_active,usb_slot,usb_smr,usb_s2cr;
 
 static inline void smmu_cpu_pause(void){
 #if defined(__aarch64__)
@@ -54,6 +57,24 @@ int elden_smmu_video_route_set_slot(unsigned idx,uint32_t slot,uint32_t smr,uint
     if(!legal_s2cr)return -22;
     video_slot[idx]=slot;video_smr[idx]=smr;video_s2cr[idx]=s2cr;
     __atomic_store_n(&video_slot_active[idx],(smr!=0u||s2cr!=0x0300006eu)?1u:0u,__ATOMIC_RELEASE);
+    return 0;
+}
+void elden_smmu_usb_route_write_lock(void){elden_smmu_video_route_write_lock();}
+void elden_smmu_usb_route_write_unlock(void){elden_smmu_video_route_write_unlock();}
+int elden_smmu_usb_route_set_bank(uint32_t bank,uint32_t cbar,uint32_t cba2r){
+    if(bank<64u||bank>=83u)return -22;
+    if((cbar!=0u&&cbar!=0x0001f300u)||(cba2r!=0u&&cba2r!=1u))return -22;
+    usb_bank=bank;usb_cbar=cbar;usb_cba2r=cba2r;
+    __atomic_store_n(&usb_bank_active,(cbar||cba2r)?1u:0u,__ATOMIC_RELEASE);
+    return 0;
+}
+int elden_smmu_usb_route_set_slot(uint32_t slot,uint32_t smr,uint32_t s2cr){
+    if(slot>=128u||slot==7u)return -22;
+    if(smr!=0u&&smr!=0x80000040u)return -22;
+    const int legal_s2cr=(s2cr==0x0300006eu||s2cr==0x00020000u||s2cr<83u);
+    if(!legal_s2cr)return -22;
+    usb_slot=slot;usb_smr=smr;usb_s2cr=s2cr;
+    __atomic_store_n(&usb_slot_active,(smr!=0u||s2cr!=0x0300006eu)?1u:0u,__ATOMIC_RELEASE);
     return 0;
 }
 
@@ -180,6 +201,14 @@ int elden_smmu_boot_route_expected(uint32_t offset,uint32_t baseline,uint32_t *e
             if(offset==0x800u+4u*video_slot[k])value=video_smr[k];
             else if(offset==0xc00u+4u*video_slot[k])value=video_s2cr[k];
         }
+    }
+    if(__atomic_load_n(&usb_bank_active,__ATOMIC_ACQUIRE)){
+        if(offset==0x1000u+4u*usb_bank)value=usb_cbar;
+        else if(offset==0x1800u+4u*usb_bank)value=usb_cba2r;
+    }
+    if(__atomic_load_n(&usb_slot_active,__ATOMIC_ACQUIRE)){
+        if(offset==0x800u+4u*usb_slot)value=usb_smr;
+        else if(offset==0xc00u+4u*usb_slot)value=usb_s2cr;
     }
     *expected=value;return 0;
 }

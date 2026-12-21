@@ -5,6 +5,26 @@
 #define SLOT_SMR (0x800u+4*ELDEN_TOUCH_DMA_SLOT)
 #define SLOT_S2CR (0xc00u+4*ELDEN_TOUCH_DMA_SLOT)
 #define NEW_SMR (0x80000000u|ELDEN_TOUCH_SE_DMA_SID)
+extern int elden_smmu_boot_route_seal(void) __attribute__((weak));
+extern int elden_smmu_boot_route_expected(uint32_t offset,uint32_t baseline,uint32_t *expected) __attribute__((weak));
+extern void IOLog(const char *format,...) __attribute__((weak,format(printf,1,2)));
+static uint32_t g_last_mismatch_kind,g_last_mismatch_index,g_last_mismatch_got,g_last_mismatch_want;
+static void note_mismatch(uint32_t kind,uint32_t index,uint32_t got,uint32_t want){
+    g_last_mismatch_kind=kind;g_last_mismatch_index=index;
+    g_last_mismatch_got=got;g_last_mismatch_want=want;
+    if(IOLog){
+        IOLog("\nELDEN_TOUCH_DMA route-mismatch kind=%s idx=%u got=%08x want=%08x\n",
+              kind==1u?"slot_smr":kind==2u?"slot_s2cr":kind==3u?"bank_cbar":"bank_cba2r",
+              index,got,want);
+    }
+}
+static int expected_reg(uint32_t offset,uint32_t baseline,uint32_t *want){
+    *want=baseline;
+    if(elden_smmu_boot_route_expected&&(offset>=0x800u)){
+        return elden_smmu_boot_route_expected(offset,baseline,want);
+    }
+    return 0;
+}
 static int reject(EldenTouchDmaRouteOwner *p,int error){
     p->error=error;if(p->writes)p->poisoned=true;return error;
 }
@@ -24,11 +44,23 @@ static int snapshot(EldenTouchDmaRouteOwner *p,unsigned state){
     for(unsigned i=0;i<ELDEN_TOUCH_DMA_SLOTS;i++){
         uint32_t smr=i<7?active[i]:0,s2cr=i<7?i:ELDEN_TOUCH_DMA_UNUSED_S2CR;
         if(state&&i==ELDEN_TOUCH_DMA_SLOT){smr=state==1?NEW_SMR:0;s2cr=ELDEN_TOUCH_DMA_BANK;}
-        if(io->read(io->context,0x800+4*i)!=smr||io->read(io->context,0xc00+4*i)!=s2cr)return -16;
+        else if(i!=ELDEN_TOUCH_DMA_SLOT){
+            if(expected_reg(0x800u+4u*i,smr,&smr)||expected_reg(0xc00u+4u*i,s2cr,&s2cr))return -16;
+        }
+        const uint32_t got_smr=io->read(io->context,0x800+4*i);
+        if(got_smr!=smr){note_mismatch(1u,i,got_smr,smr);return -16;}
+        const uint32_t got_s2cr=io->read(io->context,0xc00+4*i);
+        if(got_s2cr!=s2cr){note_mismatch(2u,i,got_s2cr,s2cr);return -16;}
     }
     for(unsigned i=0;i<ELDEN_TOUCH_DMA_BANKS;i++){
-        if(io->read(io->context,0x1000+4*i)!=(i<7?0x1f000u:0)||
-           io->read(io->context,0x1800+4*i)!=(i<7?1u:0))return -16;
+        uint32_t want_cbar=(i<7)?0x1f000u:0u;
+        uint32_t want_cba2r=(i<7)?1u:0u;
+        if(expected_reg(0x1000u+4u*i,want_cbar,&want_cbar)||
+           expected_reg(0x1800u+4u*i,want_cba2r,&want_cba2r))return -16;
+        const uint32_t got_cbar=io->read(io->context,0x1000+4*i);
+        if(got_cbar!=want_cbar){note_mismatch(3u,i,got_cbar,want_cbar);return -16;}
+        const uint32_t got_cba2r=io->read(io->context,0x1800+4*i);
+        if(got_cba2r!=want_cba2r){note_mismatch(4u,i,got_cba2r,want_cba2r);return -16;}
     }
     /* Translation enable is SCTLR.M, not the entire SCTLR. Stock preserves
      * other control bits (UFS live evidence includes e0). Never rewrite them.
@@ -59,7 +91,8 @@ int elden_touch_route_attach(EldenTouchDmaRouteOwner *p,const EldenTouchRouteIo 
     if(p->attempted||p->claimed||p->attached||p->poisoned)return -16;
     p->io=*io;p->epoch=epoch;p->tx=tx;p->rx=rx;p->bytes=bytes;p->attempted=true;p->stage=1;
     int rc=io->claim(io->context,epoch);if(rc)return reject(p,rc);
-    p->claimed=true;rc=snapshot(p,false);
+    p->claimed=true;rc=elden_smmu_boot_route_seal?elden_smmu_boot_route_seal():0;
+    if(!rc)rc=snapshot(p,false);
     if(rc){io->drop(io->context,epoch);p->claimed=false;return reject(p,rc);}
     p->stage=2;
     rc=put(p,SLOT_S2CR,ELDEN_TOUCH_DMA_BANK);if(rc)return rc;
@@ -95,4 +128,13 @@ int elden_touch_route_detach(EldenTouchDmaRouteOwner *p,uint64_t epoch){
     p->stage=7;rc=snapshot(p,2);if(rc)return reject(p,rc);
     p->attached=false;p->detached=true;p->stage=8;
     p->io.drop(p->io.context,p->epoch);p->claimed=false;p->error=0;return 0;
+}
+int elden_touch_route_expected(const EldenTouchDmaRouteOwner *p,uint64_t epoch,unsigned off,uint32_t baseline,uint32_t *out){
+    if(!p||!out||!epoch)return -22;
+    if(off!=SLOT_SMR&&off!=SLOT_S2CR){*out=baseline;return 0;}
+    if(!p->attempted){*out=baseline;return 0;}
+    if(p->epoch!=epoch||p->poisoned||p->error)return -16;
+    if(p->attached&&p->claimed){*out=off==SLOT_SMR?NEW_SMR:ELDEN_TOUCH_DMA_BANK;return 0;}
+    if(p->detached&&!p->claimed){*out=off==SLOT_SMR?0:ELDEN_TOUCH_DMA_BANK;return 0;}
+    return -16;
 }

@@ -215,7 +215,7 @@ static void dt2w_signal_waiters(void){
 static int dt2w_irq_gate(void *v,uint64_t owner,uint64_t epoch,int cleanup){
     Context *c=static_cast<Context *>(v);
     if(!c||owner!=kDt2wOwner||epoch!=kDt2wEpoch||!__atomic_load_n(&lease,__ATOMIC_ACQUIRE)||
-       c->platform.quarantined||c->device.poisoned)return -13;
+       c->platform.quarantined||(!cleanup&&c->device.poisoned))return -13;
     if(!cleanup&&(elden_touch_run_state(&run_control)!=EldenTouchRunning||
        !elden_recovery_armed()||native_owner_data_status!=0||!elden_init_exec_accepted))return -125;
     if(c->dma_mode){

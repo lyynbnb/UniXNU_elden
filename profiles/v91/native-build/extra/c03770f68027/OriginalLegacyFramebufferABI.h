@@ -9,10 +9,16 @@
 struct OriginalLegacySwapRequest;
 // Original state request (skip/requested and skip/powered word pairs, then the changed flag) taken by the state setter.
 struct OriginalLegacyStateRequest {uint32_t skipRequested,requested,skipPowered,powered;uint8_t changed;uint8_t pad[11];};
-// Original field offsets: vsync client queue in the display; rectangles, layer masks (updated, disabled, background),
-// options, dimensions and surfaces in a swap request.
-static constexpr unsigned kLegacyVsyncClients=5592;
-static constexpr unsigned kRequestRect0=17,kRequestRect1=81,kRequestMasks=792,kRequestOptions=804,kRequestDims=816,kRequestSurfaces=2624;
+// Original field offsets (statically verified against 21H461 IOMobileFramebufferLegacy
+// disassembly at 0xfffffff00578a9e8 & 0xfffffff0057953ec..057954b4):
+//   - this+4676 (0x1244): swapEffectiveTransforms[4]
+//   - this+4952 (0x1358): swapEffectiveSurfaces[4]
+//   - this+5592 (0x15d8): vsync client queue
+//   - request+17/+81: rectangles; +580 (0x244): swapTransforms[4]; +788 (0x314): swapID;
+//     +792 (0x318): masks (updated, disabled, background); +804: options; +816: dims; +2624 (0xa40): submitted surfaces.
+static constexpr unsigned kLegacyEffectiveTransforms=4676,kLegacyEffectiveSurfaces=4952,kLegacyVsyncClients=5592;
+static constexpr unsigned kRequestRect0=17,kRequestRect1=81,kRequestTransforms=580,kRequestSwapId=788;
+static constexpr unsigned kRequestMasks=792,kRequestOptions=804,kRequestDims=816,kRequestSurfaces=2624;
 // Backend leaves: pure original slots the owned backend implements only as guards.
 #define NATIVE_LEGACY_LEAVES(LEAF) LEAF(211) LEAF(245) LEAF(246) LEAF(306) LEAF(307) LEAF(338) LEAF(345)
 class IOMobileFramebufferLegacy : public IOService {

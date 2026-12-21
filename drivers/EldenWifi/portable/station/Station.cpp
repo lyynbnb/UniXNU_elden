@@ -267,11 +267,16 @@ static void ps_turn(uint64_t now){
     if(ps_generation!=gen){ps_generation=gen;ps_applied=0;ps_step=0;ps_dtim_applied=1u;}
     if(!ps_dtim_applied)ps_dtim_applied=1u;
     if(scr&&!scr_since){lock();if(ps_screen_off&&!ps_screen_off_since)ps_screen_off_since=now;unlock();return;}
+    // G11-WIFI-DHCP: Hold CAM active during initial 8s post-assoc DHCP window (and whenever screen is ON
+    // to eliminate BMPS/MHI wake micro-delay on Safari URL Enter & interactive browsing).
+    const bool dhcp_hold=(sta.associatedAt&&now>=sta.associatedAt&&(now-sta.associatedAt)<8000ull);
     uint32_t want=0;
-    if(mode==1u){
-        if(scr&&(upper||(now>=scr_since&&now-scr_since>=kPsScreenOffDelayMs)))want=1u;
-    }else if(mode>=2u){
-        if(upper||(scr&&now>=scr_since&&now-scr_since>=kPsScreenOffDelayMs))want=1u;
+    if(!dhcp_hold){
+        if(mode==1u){
+            if(scr&&(upper||(now>=scr_since&&now-scr_since>=kPsScreenOffDelayMs)))want=1u;
+        }else if(mode>=2u){
+            if(scr&&now>=scr_since&&now-scr_since>=kPsScreenOffDelayMs)want=1u;
+        }
     }
     /* Guarantee DTIM=1 is restored BEFORE exiting BMPS/CAM on wake. */
     const uint32_t want_dtim=(want&&scr&&deep_dtim>=3u)?deep_dtim:1u;
@@ -337,8 +342,12 @@ static void station_turn(uint64_t now){
     if(pending&&station_began&&revision!=join_revision&&!staFinished(sta))staStop(sta,now,300);
     if(pending&&connected&&sent&&(!station_began||staFinished(sta))){
         StaOptions o;o.chains=linkdetail::chainCountOf(link.caps.rfChains);o.holdMs=0;o.phy=desired_phy;
-        environment.reoq=reoq_pool[reoq_slot++%8u];
+        const uint32_t slotA=reoq_slot++%8u;
+        const uint32_t slotB=reoq_slot++%8u;
+        environment.reoq=reoq_pool[slotA];
+        environment.reoqBa=reoq_pool[slotB];
         for(uint32_t ri=0;ri<environment.reoq.bytes;++ri)environment.reoq.va[ri]=0;
+        for(uint32_t ri=0;ri<environment.reoqBa.bytes;++ri)environment.reoqBa.va[ri]=0;
 #if defined(__aarch64__)
         __asm__ volatile("dsb oshst" ::: "memory");
 #else

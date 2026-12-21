@@ -392,15 +392,23 @@ static IOUserClient *ownerTaskClient(int gpuPid,uint32_t id,int *ownerPid){
 // The copy maps [alloc offset, +alloc size) of the surface's own memory descriptor into the kernel. Guarded: the id read back,
 // 420v/x420 two planes, sizes in bounds; any mismatch refuses (no guess).
 static OSObject *kernelSurfaceFor(uint32_t id,contract::Surface &v){
-#ifndef PIANO_VIDEO_VT_ALLOW_MAC273_RAW_OFFSETS
+#if !defined(PIANO_VIDEO_VT_ALLOW_MAC273_RAW_OFFSETS) && !defined(PIANO_VIDEO_VT_IPADOS17_21H461_OFFSETS)
   (void)id;(void)v;
   static bool warned=false;
-  if(!warned){warned=true;IOLog("PianoVideoVT B3: kernelSurfaceFor refused (macOS 27.3 raw IOSurface offsets disabled on iPadOS 17.7)\n");}
+  if(!warned){warned=true;IOLog("PianoVideoVT B3: kernelSurfaceFor refused (raw IOSurface offsets not configured for this kernel)\n");}
   return nullptr;
 #else
   IOService *root=surfaceRoot();if(!root)return nullptr;
   const uint8_t *r=reinterpret_cast<const uint8_t *>(root);OSObject *found=nullptr;
-  IOLock *lock=*reinterpret_cast<IOLock *const *>(r+0x140);
+  /* Goal 9/11 static disassembly of 21H461 IOSurface.kext verified 11/11 offsets:
+   * IOSurfaceRoot lock is at +0x138 on iPadOS 17.7 (21H461) vs +0x140 on macOS 27.3;
+   * table (+0xd0), count (+0xd8), and all IOSurface fields (+0x10/+0x30/+0x80/+0x88/+0x90/+0x98/+0x180) match. */
+#if defined(PIANO_VIDEO_VT_IPADOS17_21H461_OFFSETS)
+  constexpr size_t kRootLockOff=0x138;
+#else
+  constexpr size_t kRootLockOff=0x140;
+#endif
+  IOLock *lock=*reinterpret_cast<IOLock *const *>(r+kRootLockOff);
   if(lock){IOLockLock(lock);
     OSObject *const *table=*reinterpret_cast<OSObject *const *const *>(r+0xd0);const uint32_t count=*reinterpret_cast<const uint32_t *>(r+0xd8);
     if(table&&id<count){OSObject *o=table[id];const uint8_t *b=reinterpret_cast<const uint8_t *>(o);

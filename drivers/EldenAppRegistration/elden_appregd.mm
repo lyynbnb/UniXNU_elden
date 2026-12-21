@@ -15,7 +15,9 @@
 #import <Foundation/Foundation.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <os/log.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -259,6 +261,24 @@ static BOOL writeAppliedTokens(NSArray<NSString *> *tokens, NSError **error)
                                error:error];
 }
 
+static void elden_appregd_console_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void elden_appregd_console_log(const char *fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n <= 0)
+        return;
+    size_t len = (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1;
+    int fd = open("/dev/console", O_WRONLY | O_NOCTTY | O_NONBLOCK);
+    if (fd >= 0) {
+        (void)write(fd, buf, len);
+        close(fd);
+    }
+}
+
 static int applyJournalOnce(BOOL *canRetry)
 {
     *canRetry = NO;
@@ -266,9 +286,13 @@ static int applyJournalOnce(BOOL *canRetry)
     NSArray<NSString *> *prunedApplied = nil;
     if (elden_steady_state_matches(&statePaths, &prunedApplied)) {
         NSError *pruneError = nil;
-        if (!prunedApplied || writeAppliedTokens(prunedApplied, &pruneError))
+        if (!prunedApplied || writeAppliedTokens(prunedApplied, &pruneError)) {
+            elden_appregd_console_log("\nELDEN_APPREGD steady-state=1 pruned=%u status=0\n",
+                                      prunedApplied ? 1u : 0u);
             return EXIT_SUCCESS;
+        }
         os_log_error(logger, "EldenAppRegistration: %{public}@ not written: %{public}@", kAppliedPath, pruneError);
+        elden_appregd_console_log("\nELDEN_APPREGD steady-state=1 pruned=err status=1\n");
         return EXIT_FAILURE;
     }
     NSDictionary *journal = [NSDictionary dictionaryWithContentsOfFile:kJournalPath] ?: @{};
@@ -340,10 +364,15 @@ static int applyJournalOnce(BOOL *canRetry)
     }
     if (!failed) {
         NSError *stateError = nil;
-        if (!elden_steady_state_save(&statePaths, &stateError) && stateError)
+        const BOOL savedState = elden_steady_state_save(&statePaths, &stateError);
+        if (!savedState && stateError)
             os_log_error(logger, "EldenAppRegistration: %{public}@ not written: %{public}@", kStatePath, stateError);
+        elden_appregd_console_log("\nELDEN_APPREGD steady-state=0 requested=%u saved=%lu failed=0 state_saved=%u\n",
+                                  requested, (unsigned long)saved.count, savedState ? 1u : 0u);
         return EXIT_SUCCESS;
     }
+    elden_appregd_console_log("\nELDEN_APPREGD steady-state=0 requested=%u saved=%lu failed=%u retry=1\n",
+                              requested, (unsigned long)saved.count, failed);
     *canRetry = YES;
     return EXIT_FAILURE;
 }

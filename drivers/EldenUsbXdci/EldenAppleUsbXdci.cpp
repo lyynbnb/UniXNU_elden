@@ -33,6 +33,10 @@ extern kmod_info_t g_kernel_kmod_info;
 extern "C" {
 int armcpu_spi_attach(uint32_t irq, bool edge, void (*handler)(void *), void *ctx, uint32_t *out_a, uint64_t *out_b);
 int armcpu_spi_mask(uint32_t irq, bool masked);
+void elden_smmu_usb_route_write_lock(void) __attribute__((weak));
+void elden_smmu_usb_route_write_unlock(void) __attribute__((weak));
+int elden_smmu_usb_route_set_bank(uint32_t bank, uint32_t cbar, uint32_t cba2r) __attribute__((weak));
+int elden_smmu_usb_route_set_slot(uint32_t slot, uint32_t smr, uint32_t s2cr) __attribute__((weak));
 volatile uint32_t elden_xdci_stats[24];
 }
 
@@ -278,8 +282,11 @@ bool smmuInstallCoherentIdentity() {
 
     const uint64_t tablePa = gSmmuTable->getPhysicalSegment(0, nullptr, 0);
     volatile uint32_t *cb = gSmmu.va + (pages + bank) * 1024;
+    const uint32_t usbCbar = (1u << 16) | (0xfu << 12) | (3u << 8);
+    if (elden_smmu_usb_route_write_lock) elden_smmu_usb_route_write_lock();
+    if (elden_smmu_usb_route_set_bank) (void)elden_smmu_usb_route_set_bank(bank, usbCbar, 1u);
     gSmmu.va[(0x1800 + 4 * bank) / 4] = 1u;
-    gSmmu.va[(0x1000 + 4 * bank) / 4] = (1u << 16) | (0xfu << 12) | (3u << 8);
+    gSmmu.va[(0x1000 + 4 * bank) / 4] = usbCbar;
     cb[kCbTcr2 / 4]      = 2u | (7u << 15); // 40-bit IPS
     cb[kCbTcr / 4]       = 28u | (1u << 8) | (1u << 10) | (3u << 12) | (1u << 23);
     cb[kCbTtbr0 / 4]     = static_cast<uint32_t>(tablePa);
@@ -304,6 +311,8 @@ bool smmuInstallCoherentIdentity() {
     gSmmu.va[(0x800 + 4 * slot) / 4] = 0x80000000u | kSid;
     barrier();
     smmuGlobalTlbSync();
+    if (elden_smmu_usb_route_set_slot) (void)elden_smmu_usb_route_set_slot(slot, 0x80000000u | kSid, bank);
+    if (elden_smmu_usb_route_write_unlock) elden_smmu_usb_route_write_unlock();
 
     gSmmuSlot = slot;
     gSmmuBank = bank;
@@ -323,6 +332,7 @@ void smmuRestoreForCdc() {
     EldenXdciSmmuGuard guard;
     if (!guard.ready()) return;
 
+    if (elden_smmu_usb_route_write_lock) elden_smmu_usb_route_write_lock();
     gSmmu.va[(0x800 + 4 * gSmmuSlot) / 4] = 0;
     barrier();
     if (gHadPriorSidRoute) {
@@ -338,8 +348,15 @@ void smmuRestoreForCdc() {
         cb[kCbTlbiAsid / 4] = 0;
         cb[kCbTlbSync / 4]  = 0;
         barrier();
+        /* G11-USB-COEX: zero high bank CBAR/CBA2R so touch 64-frame SMMU audit never hits -16. */
+        gSmmu.va[(0x1000 + 4 * gSmmuBank) / 4] = 0;
+        gSmmu.va[(0x1800 + 4 * gSmmuBank) / 4] = 0;
+        barrier();
     }
     smmuGlobalTlbSync();
+    if (elden_smmu_usb_route_set_slot) (void)elden_smmu_usb_route_set_slot(gSmmuSlot, 0u, 0x0300006eu);
+    if (elden_smmu_usb_route_set_bank && gSmmuBank != 0xffffffffu) (void)elden_smmu_usb_route_set_bank(gSmmuBank, 0u, 0u);
+    if (elden_smmu_usb_route_write_unlock) elden_smmu_usb_route_write_unlock();
     gSmmuSlot = 0xffffffffu;
     gSmmuBank = 0xffffffffu;
 }

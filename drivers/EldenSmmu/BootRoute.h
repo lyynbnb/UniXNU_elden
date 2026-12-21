@@ -48,6 +48,14 @@ void elden_smmu_video_route_write_lock(void);
 void elden_smmu_video_route_write_unlock(void);
 int elden_smmu_video_route_set_bank(uint32_t bank,uint32_t cbar,uint32_t cba2r);
 int elden_smmu_video_route_set_slot(unsigned idx,uint32_t slot,uint32_t smr,uint32_t s2cr);
+/* G11-USB-COEX: Bounded dynamic Apps SMMU route registration for Apple USB xDCI
+ * (eusb=apple) restricted to high bank [64..82] and SID 0x40 (or invalid 0).
+ * Shares the atomic rwlock with touch snapshot reads and PianoVideo routes.
+ * Zero effect when eusb=apple is disabled. */
+void elden_smmu_usb_route_write_lock(void);
+void elden_smmu_usb_route_write_unlock(void);
+int elden_smmu_usb_route_set_bank(uint32_t bank,uint32_t cbar,uint32_t cba2r);
+int elden_smmu_usb_route_set_slot(uint32_t slot,uint32_t smr,uint32_t s2cr);
 #ifdef __cplusplus
 }
 #endif

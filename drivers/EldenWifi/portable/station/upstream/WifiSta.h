@@ -202,6 +202,7 @@ struct StaEnv {
   const HttRx *htt = nullptr;           // null: the data interface is not connected (no peer map to wait for)
   StaDma frame[kAssocFrameBuffers];
   StaDma reoq;                          // at least 16 x 512 + 128 bytes, 512-byte aligned
+  StaDma reoqBa;                        // G11-WIFI-DHCP: alternate REO descriptor slab for zero-race ADDBA/DELBA updates
 };
 
 struct StaChoice {
@@ -280,6 +281,7 @@ struct Sta {
   uint16_t baSsn[kStaBaTids] = {};
   uint16_t baStatus[kStaBaTids] = {};
   uint16_t baActiveWin[kStaBaTids] = {};
+  uint8_t baReoqBank[kStaBaTids] = {};  // G11-WIFI-DHCP: 0=env.reoq, 1=env.reoqBa (never overwrite live REO descriptor in-place)
   uint32_t baAddbaRx = 0, baAddbaRespTx = 0, baDelbaRx = 0;
   // counters
   uint32_t events = 0, mgmtSeen = 0, mgmtOurs = 0, mgmtOthers = 0;
@@ -1372,7 +1374,12 @@ inline int staRun(Sta &s, uint64_t nowMs)
             baHandled = true;
             break;
           }
-          uint8_t *q = s.env.reoq.va + reoqOffset(tid);
+          // G11-WIFI-DHCP: Switch to the inactive REO descriptor slab (env.reoq <-> env.reoqBa)
+          // so we NEVER zero/overwrite a live host REO queue descriptor cached in WCN7850 REO HW
+          // while unicast frames (such as DHCP Offer!) are arriving on TID 0.
+          const uint8_t nextBank = s.env.reoqBa.va ? uint8_t(s.baReoqBank[tid] ^ 1u) : 0u;
+          const StaDma &target = nextBank ? s.env.reoqBa : s.env.reoq;
+          uint8_t *q = target.va + reoqOffset(tid);
           reoQueueInit(q, tid, s.baWindow[tid], s.baSsn[tid]);
 #if defined(__aarch64__)
           __asm__ volatile("dsb oshst" ::: "memory");
@@ -1381,11 +1388,12 @@ inline int staRun(Sta &s, uint64_t nowMs)
 #endif
           const uint32_t vdev = s.options.vdevId;
           const uint8_t *peer = s.bssid;
-          const uint64_t bus = s.env.reoq.bus + reoqOffset(tid);
+          const uint64_t bus = target.bus + reoqOffset(tid);
           const uint32_t win = s.baWindow[tid];
           if (post(s, [&](WmiWriter &w, uint8_t *b, uint32_t c) {
                 return assocBuildReorderQueueSetup(w, b, c, vdev, peer, tid, bus, win);
               })) {
+            s.baReoqBank[tid] = nextBank;
             s.baActiveWin[tid] = s.baWindow[tid];
             s.baPhase[tid] = 2u;
           }
@@ -1403,7 +1411,9 @@ inline int staRun(Sta &s, uint64_t nowMs)
           break;
         }
         if (ph == 3u && s.env.reoq.va) {
-          uint8_t *q = s.env.reoq.va + reoqOffset(tid);
+          const uint8_t nextBank = s.env.reoqBa.va ? uint8_t(s.baReoqBank[tid] ^ 1u) : 0u;
+          const StaDma &target = nextBank ? s.env.reoqBa : s.env.reoq;
+          uint8_t *q = target.va + reoqOffset(tid);
           reoQueueInit(q, tid, 1u, 0u);
 #if defined(__aarch64__)
           __asm__ volatile("dsb oshst" ::: "memory");
@@ -1412,10 +1422,11 @@ inline int staRun(Sta &s, uint64_t nowMs)
 #endif
           const uint32_t vdev = s.options.vdevId;
           const uint8_t *peer = s.bssid;
-          const uint64_t bus = s.env.reoq.bus + reoqOffset(tid);
+          const uint64_t bus = target.bus + reoqOffset(tid);
           if (post(s, [&](WmiWriter &w, uint8_t *b, uint32_t c) {
                 return assocBuildReorderQueueSetup(w, b, c, vdev, peer, tid, bus, 1u);
               })) {
+            s.baReoqBank[tid] = nextBank;
             s.baActiveWin[tid] = 1u;
             s.baPhase[tid] = 0u;
           }

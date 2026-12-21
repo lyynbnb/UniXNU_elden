@@ -47,7 +47,9 @@ static constexpr uint32_t kEldenGpuGmuP1Default=1u;             /* Wave 47 Pack 
 static constexpr uint32_t kEldenGpuGmuP1IdleOpp=1u;
 static constexpr uint32_t kEldenGpuDcvsTuneDefault=1u;          /* Wave 48-S1 promoted default-ON (+0 B, elden-gpu-dcvs-tune=0 fuse): A830Dcvs anti-top-pin + 6+2 lease */
 static constexpr uint32_t kEldenGpuDcvsDisplayTopDefault=0u;    /* UniXNU-sheng db44dde: gpu-dcvs-display-top=0 */
-static constexpr uint32_t kEldenGpuDcvsActiveMinDefault=3u;     /* UniXNU-sheng f1fb88d: gpu-dcvs-active-min=3 */
+static constexpr uint32_t kEldenGpuDcvsActiveMinDefault=5u;     /* G11-SMOOTH-COLD: OPP 5 (443 MHz) prevents 144/165Hz micro-stutter on light UI ramps */
+static constexpr uint32_t kEldenGpuDcvsColdFloorMsDefault=45000u; /* G11-SMOOTH-COLD: hold >= OPP 7 (607 MHz) + full DDR BW for first 45s cold boot */
+static constexpr uint32_t kEldenGpuDcvsColdFloorOpp=7u;
 static constexpr uint32_t kEldenGpuDcvsTopBusyPctDefault=85u;   /* UniXNU-sheng cef3848: kGpuTop 75% -> 85% */
 static constexpr uint32_t kEldenGpuRenderLeaseSlots=64u;        /* SM8750 6x Oryon-M + 2x Oryon-L 64-slot lock-free seqlock */
 static constexpr uint32_t kEldenGpuRenderLeaseMsDefault=250u;   /* 250 ms GPU render lease window */
@@ -57,7 +59,8 @@ static volatile uint32_t dcvsTuneEnabled=0,dcvsTuneBlocked=0;
 static volatile uint32_t dcvsDisplayTop=0,dcvsActiveMin=kEldenGpuDcvsActiveMinDefault,dcvsTopBusyPct=kEldenGpuDcvsTopBusyPctDefault;
 static volatile uint32_t dcvsLeaseMs=kEldenGpuRenderLeaseMsDefault,dcvsCurrentOpp=0,dcvsVotes=0,dcvsDownStreak=0;
 static volatile uint32_t dcvsWindowSubmits=0,dcvsLeaseNotes=0;
-static volatile uint64_t dcvsLastSubmitUs=0;
+static volatile uint64_t dcvsLastSubmitUs=0,dcvsColdFloorUntilUs=0;
+static volatile uint32_t dcvsColdFloorMs=kEldenGpuDcvsColdFloorMsDefault;
 static IOLock *idleVotesLock=nullptr;
 static volatile uint32_t idleVotesEnabled=0,idleVotesDown=0,idleVotesBlocked=0;
 static volatile uint32_t idleVotesDowns=0,idleVotesUps=0,idleVotesFailures=0;
@@ -604,6 +607,11 @@ static void eldenGpuDcvsTuneInit() {
     uint32_t leaseMs=kEldenGpuRenderLeaseMsDefault;
     PE_parse_boot_argn("elden-gpu-render-lease-ms",&leaseMs,sizeof(leaseMs));
     if(leaseMs<50u || leaseMs>1000u)leaseMs=kEldenGpuRenderLeaseMsDefault;
+    uint32_t coldMs=kEldenGpuDcvsColdFloorMsDefault;
+    PE_parse_boot_argn("elden-gpu-cold-floor-ms",&coldMs,sizeof(coldMs));
+    if(coldMs>180000u)coldMs=180000u;
+    __atomic_store_n(&dcvsColdFloorMs,coldMs,__ATOMIC_RELEASE);
+    __atomic_store_n(&dcvsColdFloorUntilUs,0ULL,__ATOMIC_RELEASE);
     State *st=__atomic_load_n(&context,__ATOMIC_ACQUIRE);
     const uint32_t topOpp=(st && st->startup.gpu_count>1u)?(st->startup.gpu_count-1u):1u;
     if(actMin>topOpp)actMin=topOpp;
@@ -663,6 +671,14 @@ extern "C" void elden_gpu_dcvs_tune_tick(uint32_t outstanding) {
     const uint32_t dispTop=__atomic_load_n(&dcvsDisplayTop,__ATOMIC_ACQUIRE);
     const uint32_t topPct=__atomic_load_n(&dcvsTopBusyPct,__ATOMIC_ACQUIRE);
     const uint32_t cur=__atomic_load_n(&dcvsCurrentOpp,__ATOMIC_ACQUIRE);
+    uint64_t coldUntil=__atomic_load_n(&dcvsColdFloorUntilUs,__ATOMIC_ACQUIRE);
+    if(!coldUntil) {
+        const uint32_t cms=__atomic_load_n(&dcvsColdFloorMs,__ATOMIC_ACQUIRE);
+        coldUntil=cms?(nowUs+uint64_t(cms)*1000ULL):1ULL;
+        __atomic_store_n(&dcvsColdFloorUntilUs,coldUntil,__ATOMIC_RELEASE);
+    }
+    const bool inColdFloor=(coldUntil>1ULL && nowUs<coldUntil);
+    const uint32_t effMin=(inColdFloor && kEldenGpuDcvsColdFloorOpp>actMin)?kEldenGpuDcvsColdFloorOpp:actMin;
     /* Pure integer busy proxy in 500ms window: 60 submits/500ms == 120 Hz saturated. */
     const uint32_t busyPct=(submits>=60u)?100u:((submits*100u)/60u);
     uint32_t want=cur?cur:st->initial;
@@ -670,14 +686,14 @@ extern "C" void elden_gpu_dcvs_tune_tick(uint32_t outstanding) {
     if((busyPct>topPct) || (dispTop && submits>0u)) {
         want=topOpp;reason=1u;
         __atomic_store_n(&dcvsDownStreak,0u,__ATOMIC_RELEASE);
-    } else if(outstanding || submits>0u) {
-        if(want<actMin) {want=actMin;reason=2u;__atomic_store_n(&dcvsDownStreak,0u,__ATOMIC_RELEASE);}
-        else if(want>actMin && busyPct<=(topPct>15u?(topPct-15u):50u)) {
+    } else if(outstanding || submits>0u || (inColdFloor && quietUs<1500000ULL)) {
+        if(want<effMin) {want=effMin;reason=2u;__atomic_store_n(&dcvsDownStreak,0u,__ATOMIC_RELEASE);}
+        else if(want>effMin && busyPct<=(topPct>15u?(topPct-15u):50u)) {
             const uint32_t streak=__atomic_add_fetch(&dcvsDownStreak,1u,__ATOMIC_ACQ_REL);
             if(streak>=4u) {want=want-1u;reason=3u;__atomic_store_n(&dcvsDownStreak,0u,__ATOMIC_RELEASE);}
         } else {__atomic_store_n(&dcvsDownStreak,0u,__ATOMIC_RELEASE);}
-    } else if(quietUs>=400000ULL) {
-        want=1u;reason=4u;
+    } else if(quietUs>=800000ULL) {
+        want=inColdFloor?effMin:1u;reason=4u;
         __atomic_store_n(&dcvsDownStreak,0u,__ATOMIC_RELEASE);
     }
     if(want<1u)want=1u;
@@ -688,7 +704,7 @@ extern "C" void elden_gpu_dcvs_tune_tick(uint32_t outstanding) {
     if(!__atomic_load_n(&idleVotesDown,__ATOMIC_ACQUIRE) && !__atomic_load_n(&dcvsTuneBlocked,__ATOMIC_ACQUIRE)) {
         IOLockLock(st->oob_lock);
         if(!st->gmu.poisoned && __atomic_load_n(&oobGpuRefCount,__ATOMIC_ACQUIRE)==0u) {
-            const unsigned wantBw=(want>=st->initial)?st->bandwidth:(st->bandwidth>1u?1u:st->bandwidth);
+            const unsigned wantBw=(want>=effMin || want>=st->initial)?st->bandwidth:(st->bandwidth>1u?1u:st->bandwidth);
             const Sm8750GmuStatus gs=Sm8750GmuSetPerformance(&st->gmu,want,wantBw,&st->runtime);
             if(gs==Sm8750GmuSuccess) {
                 __atomic_store_n(&dcvsCurrentOpp,want,__ATOMIC_RELEASE);
