@@ -95,6 +95,9 @@ jobs:
           shopt -s nullglob
           PICK=""
           for app in /Applications/Xcode*.app; do
+            # Xcode_26.2.0.app / Xcode.app 等是软链接（指向 Xcode_26.2.app 这种真身），必须跳过：
+            # 否则会选中软链接、随后把真身 rm 掉 -> xcode-select: invalid developer directory
+            if [ -L "$app" ]; then continue; fi
             sd="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
             echo "$app  ->  iPhoneOS SDK ${sd:-?}"
             if [ "$sd" = "26.2" ] && [ -z "$PICK" ]; then PICK="$app"; fi
@@ -104,6 +107,7 @@ jobs:
             echo "::warning::runner 镜像里没有带 iPhoneOS SDK 26.2 的 Xcode，退回最新版 Xcode"
             BEST=""
             for app in /Applications/Xcode*.app; do
+              if [ -L "$app" ]; then continue; fi
               sd="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
               [ -n "$sd" ] || continue
               if [ -z "$BEST" ] || [ "$(printf '%s\n%s\n' "$BEST" "$sd" | sort -V | tail -1)" = "$sd" ]; then BEST="$sd"; PICK="$app"; fi
