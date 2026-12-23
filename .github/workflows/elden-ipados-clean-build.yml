@@ -546,6 +546,20 @@ jobs:
             --jobs "$JOBS"
           df -h /
 
+      # 110 GiB persistent APFS Data inside the existing 128 GiB ipados
+      # partition (no GPT/Android changes).  Checkout is pinned to 001054a, so
+      # fetch the post-build script from main instead of the checked-out tree.
+      - name: Post-build 110G persistent Data boot
+        if: ${{ inputs.variant == 'gui' }}
+        env:
+          VARIANT: ${{ inputs.variant }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o tools/postbuild_110g.py \
+            "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/tools/postbuild_110g.py?t=$(date +%s)"
+          .venv/bin/python -B tools/postbuild_110g.py
+          df -h /
+
       - name: Verify outputs and write job summary
         env:
           VARIANT: ${{ inputs.variant }}
@@ -589,6 +603,7 @@ jobs:
             out/clean-${{ inputs.variant }}/boot/audit.json
             out/clean-${{ inputs.variant }}/boot/result.json
             out/clean-${{ inputs.variant }}/build-state.json
+            out/clean-${{ inputs.variant }}/post110g/summary.json
           if-no-files-found: error
           retention-days: 30
 
@@ -597,6 +612,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: elden-ipados17-logs-run${{ github.run_number }}
-          path: out/clean-${{ inputs.variant }}/logs/
+          path: |
+            out/clean-${{ inputs.variant }}/logs/
+            out/clean-${{ inputs.variant }}/post110g/*.log
+            out/clean-${{ inputs.variant }}/post110g/summary.json
           if-no-files-found: ignore
           retention-days: 7
