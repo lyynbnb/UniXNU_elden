@@ -5,7 +5,21 @@ from replay_xnu_objects import global_symbols,sections
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('--base',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args()
- out=a.output.resolve();out.mkdir(parents=True,exist_ok=False);base=json.loads((a.base/'result.json').read_text());job=base['native_objects']['ShengUfs']
+ out=a.output.resolve();out.mkdir(parents=True,exist_ok=False)
+ if not (a.base/'source/EldenSdamRecovery.inc').is_file() or not (a.base/'ShengUfs.overlay.json').is_file():
+  # A plain GUI clean baseline (no ufs-wait-trial overlay) has no patchable
+  # recovery source tree. Retain the baseline ShengUfs.o byte-for-byte so the
+  # GPU link/recovery stage can still qualify and replace archive members.
+  cmd=json.loads((a.base/'link-command.json').read_text())
+  ufs_arg=next(x for x in cmd if x.startswith('-Wl,-force_load,') and x.endswith('/libShengUfs.a'))
+  archive=Path(ufs_arg.split(',',2)[2])
+  members=subprocess.check_output(['ar','t',str(archive)],text=True).splitlines()
+  if 'ShengUfs.o' not in members:raise ValueError('ShengUfs.o missing from baseline archive')
+  obj=out/'ShengUfs.o';obj.write_bytes(subprocess.check_output(['ar','p',str(archive),'ShengUfs.o']))
+  (out/'result.json').write_text(json.dumps({'passed':True,'object_sha256':sha(obj),'source':'plain-gui-clean-baseline','gpu_quiesce_hook':False},indent=2)+'\n')
+  print('PASS: recovery retained original baseline ShengUfs.o (plain GUI baseline)')
+  return
+ base=json.loads((a.base/'result.json').read_text());job=base['native_objects']['ShengUfs']
  src=a.base/'source/EldenSdamRecovery.inc'
  if sha(src)!=job['recovery_sha256']:raise ValueError('Current recovery source changed')
  text=src.read_text()

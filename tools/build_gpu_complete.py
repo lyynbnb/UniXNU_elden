@@ -9,7 +9,7 @@ import argparse, hashlib, json, os, re, shlex, shutil, subprocess, sys, time
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE_REV = 'a13e5087a8651b3185a0855eacf94923a21e97eb'
-BASE_FLAGS = ['--variant', 'gui', '--ufs-wait-trial']
+BASE_FLAGS = ['--variant', 'gui']
 
 def sha(path):
     with path.open('rb') as stream:

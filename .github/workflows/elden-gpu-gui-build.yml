@@ -404,7 +404,7 @@ jobs:
             json.dump(cfg, f, indent=2)
         print(json.dumps(cfg, indent=2))
         PY
-    - name: Build GUI + UFS-wait-trial kernel baseline via tools/build_clean.py
+    - name: Build plain clean GUI kernel baseline via tools/build_clean.py
       env:
         VARIANT: gui
         JOBS: '3'
@@ -413,7 +413,6 @@ jobs:
         OUT="$GITHUB_WORKSPACE/out/clean-gui-gpu"
         .venv/bin/python -B tools/build_clean.py \
           --variant "$VARIANT" \
-          --ufs-wait-trial \
           --inputs "$GITHUB_WORKSPACE/inputs/inputs.json" \
           --output "$OUT" \
           --target kernel \
@@ -424,22 +423,21 @@ jobs:
         set -euo pipefail
         OUT="out/clean-gui-gpu"
         test -f "$OUT/build-state.json"
-        test -f "$OUT/ufs-wait-trial/result.json"
-        test -f "$OUT/ufs-wait-trial/kernel.macho"
+        test -f "$OUT/linked/result.json"
+        test -f "$OUT/linked/kernel.macho"
         test -f "$OUT/native/capture.json"
         test -d "$OUT/source/xnu"
         .venv/bin/python - "$OUT" <<'PY' >> "$GITHUB_STEP_SUMMARY"
         import json, sys
         out = sys.argv[1]
         s = json.load(open(f"{out}/build-state.json"))
-        u = json.load(open(f"{out}/ufs-wait-trial/result.json"))
-        print("## GPU baseline (GUI + UFS-wait-trial) ready")
+        u = json.load(open(f"{out}/linked/result.json"))
+        print("## GPU baseline (clean GUI kernel) ready")
         print(f"- build-state complete: `{s.get('complete')}`")
-        print(f"- profile: `{u.get('profile')}`")
+        print(f"- variant: `{u.get('variant')}`")
         print(f"- kernel_sha256: `{u.get('kernel_sha256')}`")
-        print(f"- parent: `{u.get('parent_kernel_sha256')}`")
         PY
-    - name: Upload prebuilt GUI+UFS-wait-trial baseline
+    - name: Upload prebuilt clean GUI baseline
       uses: actions/upload-artifact@v4
       with:
         name: elden-gpu-gui-baseline-v1
@@ -447,7 +445,7 @@ jobs:
           out/clean-gui-gpu/build-state.json
           out/clean-gui-gpu/native
           out/clean-gui-gpu/source/xnu
-          out/clean-gui-gpu/ufs-wait-trial
+          out/clean-gui-gpu/linked
         if-no-files-found: error
         retention-days: 30
         compression-level: 1
@@ -833,6 +831,10 @@ jobs:
     - name: Build GPU kernel + userspace chain (public AdrenoMetal a4aa33)
       run: |
         set -euo pipefail
+        # This plain clean GUI baseline has no ufs-wait-trial overlay; expose linked/
+        # at that path. build_gpu_recovery retains the baseline ShengUfs.o unchanged,
+        # and link_gpu_kernel reuses base/link-command.json for the final GPU link.
+        ln -sfn linked out/clean-gui-gpu/ufs-wait-trial
         .venv/bin/python -B tools/build_gpu_complete.py \
           --prepared host/prepared \
           --baseline-source /tmp/baseline \
