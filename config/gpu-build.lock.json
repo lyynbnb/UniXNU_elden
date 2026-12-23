@@ -16,12 +16,11 @@
       "destination": "drivers/Adreno740"
     },
     "metal": {
-      "url": "https://github.com/UniXNU/AdrenoMetal.git",
+      "url": "https://github.com/IssacL04/AdrenoMetal.git",
       "directory": "AdrenoMetal-a830-opt2",
-      "commit": "cc01fa331982983169b019f7cb0218e2f25143b5",
-      "ref": "refs/heads/a830-sm8750-opt2",
-      "destination": "drivers/AdrenoMetal",
-      "merge": "official cc0a4e8 onto a830 base 8f90243 (opt-006 merge cc01fa33): +copied-buffer guard chain (0064 macOS-gated), shader-cache sleep/register, render-server stderr append, tiling-cost diagnostics; preserves SP_CORES=6, tu_debug, NBTraceScanoutCommand, GPU8 monitor, sheng- boot-args, singleSample=false, iOS 17 ABI"
+      "commit": "a4aa33c84fa6b0971374006d30edb436966a4801",
+      "ref": "refs/heads/a830-sm8750",
+      "destination": "drivers/AdrenoMetal"
     },
     "soc": {
       "url": "https://github.com/IssacL04/UniXNU-sm8750-common.git",

@@ -36,7 +36,7 @@ def main():
   actual=subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip()
   if actual!=rev:raise ValueError('Unexpected dependency revision')
   records[name]={'url':url,'commit':rev}
- mesa=tree/'.cache/mesa-work';m=pins['mesa'];checkout('mesa',mesa,m['mirror'],m['commit'],m['sparse_directories'])
+ mesa=tree/'.cache/mesa-work';m=pins['mesa'];checkout('mesa',mesa,m['repository'],m['commit'],m['sparse_directories'])
  for i,patch in enumerate(pins['patches']):
   path=tree/patch;run(['git','-C',mesa,'apply','--check',path],f'mesa-patch-{i}-check')
   run(['git','-C',mesa,'apply',path],f'mesa-patch-{i}-apply')

@@ -9,10 +9,7 @@ import argparse, hashlib, json, os, re, shlex, shutil, subprocess, sys, time
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE_REV = 'a13e5087a8651b3185a0855eacf94923a21e97eb'
-BASE_FLAGS = ['--variant', 'bluetooth', '--bt-exit-stack', '--software-keystore',
-              '--bluetool-launch', '--bt-transport-trace', '--bluetool-lifecycle',
-              '--bt-registry', '--bt-helper-trace', '--bt-process-lifetime',
-              '--bt-address17', '--ufs-wait-trial']
+BASE_FLAGS = ['--variant', 'gui', '--ufs-wait-trial']
 
 def sha(path):
     with path.open('rb') as stream:
@@ -133,9 +130,16 @@ def main():
             raise RuntimeError(name + ' failed; original logs retained in ' + str(logs))
     def tool(name, *arguments):
         return [sys.executable, ROOT/'tools'/name, *arguments]
-    run('baseline', [sys.executable, source/'tools/build_clean.py', *BASE_FLAGS,
-                     '--inputs', args.inputs.resolve(), '--output', base, '--target', 'kernel', '--jobs', '4',
-                     *(['--resume'] if base.exists() else [])], source)
+    baseline_command = [sys.executable, source/'tools/build_clean.py', *BASE_FLAGS,
+                        '--inputs', args.inputs.resolve(), '--output', base, '--target', 'kernel', '--jobs', '4']
+    if (base/'build-state.json').is_file() and read(base/'build-state.json').get('complete'):
+        if not any(row['stage'] == 'baseline' and row.get('returncode') == 0 for row in calls):
+            calls.append({'stage': 'baseline', 'command': list(map(str, baseline_command)), 'started': time.time(),
+                          'returncode': 0, 'seconds': 0, 'prebuilt_artifact': True})
+            (out/'stages.json').write_text(json.dumps(calls, indent=2)+'\n')
+        print('Using prebuilt GUI + ufs-wait-trial baseline ' + str(base), flush=True)
+    else:
+        run('baseline', baseline_command + (['--resume'] if base.exists() else []), source)
     if not read(base/'build-state.json')['complete']:
         raise ValueError('Baseline incomplete')
     tree = out/'tree'
