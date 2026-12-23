@@ -1,7 +1,7 @@
 # ============================================================================
 # Lenovo Legion Y700 Gen 4 (TB322FC / SM8750P) — iPadOS 17.7.11 (21H461) boot
 # 用 zenkernelsam/UniXNU_elden 的 tools/build_clean.py 在 GitHub macOS runner
-# 上从零构建（macos-26 + Xcode 26.2 + iOS SDK 26.2 + Homebrew LLVM 20）。
+# 上从零构建（macos-26-intel x64 + Xcode 26.2 + iOS SDK 26.2 + Homebrew LLVM 20）。
 #
 # 用法（在你自己的 fork 里）：
 #   1. Fork zenkernelsam/UniXNU_elden 到你自己的 GitHub 账号（公开仓库，Actions 免费）。
@@ -73,7 +73,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 360
     steps:
       - name: Check out fork
