@@ -1,0 +1,461 @@
+# ============================================================================
+# Lenovo Legion Y700 Gen 4 (TB322FC / SM8750P) — iPadOS 17.7.11 (21H461) boot
+# 用 zenkernelsam/UniXNU_elden 的 tools/build_clean.py 在 GitHub macOS runner
+# 上从零构建（macos-26 + Xcode 26.2 + iOS SDK 26.2 + Homebrew LLVM 20）。
+#
+# 用法（在你自己的 fork 里）：
+#   1. Fork zenkernelsam/UniXNU_elden 到你自己的 GitHub 账号（公开仓库，Actions 免费）。
+#   2. 在 fork 里建一个 Release：tag 填 stock-inputs，只上传 1 个 asset
+#        boot.img ← TB322FC_1.5.10.025/boot.img
+#                   （当前机器同款固件 ZUXOS 1.5.10.025 的原厂 boot.img，96 MiB，
+#                    SHA256 91ed398d8005fa34c75f87fa3dcabc16eeded396752cf5f81af9e27f0736a2e7）
+#      ※ parent vbmeta 不用你传：workflow 用作者的 avbtool + AOSP testkey 现生成
+#        （SHA256 8e06f15a869eeb48f430a4f640dc9f39b40cc71c3c74429b5dd067f8365139b9）。
+#   3. 把这个文件放到 fork 的 .github/workflows/elden-ipados-clean-build.yml
+#      （main 分支，GitHub 网页 Add file → Create new file 粘贴即可）
+#   4. Actions 页若提示 "Workflows aren't being run on this fork" 点一次 Enable；
+#      然后选本 workflow → Run workflow（variant=gui, jobs=3）
+#   5. 跑完在本次 run 页面底部 Artifacts 下载 boot-signed.img
+#
+# ⚠ 上游仓库把作者本机重签的 stock 模板（SHA256 8b8e72da…，未公开）写死在
+#   tools/clean_input_check.py / build_v91_boot.py / audit_v91_boot.py 三个脚本里。
+#   本 workflow 在构建前自动把这 3 处 8b8e72da… 换成 1.5.10.025 原厂 boot 的 SHA
+#   91ed398d…（同为 testkey 签名、同 rollback index 1738713600，salt 和 props 直接
+#   取自该 boot 的 AVB footer），换完 avb_guard 校验通过。
+#
+# 构建成功后不要直接信任：先看 job summary 里的 audit 字段
+# （accepted_static=true / rollback_index=1738713600 / footer_location=0 /
+#  parent_boot_chain_location=3），再按 QFIL/fastboot 流程刷 boot_a。
+# ============================================================================
+name: "Y700 Gen4 TB322FC · iPadOS 17.7.11 boot (clean build)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "gui = 8 GiB GUI 交互版（推荐）; bluetooth = 6 GiB 蓝牙诊断分支"
+        type: choice
+        options: [gui, bluetooth]
+        default: gui
+      jobs:
+        description: "并行编译数 1-8（3 核 7 GB runner，建议 2-3）"
+        type: string
+        default: "3"
+      stock_release_tag:
+        description: "存放 1.5.10.025 boot.img 的 Release tag"
+        type: string
+        default: "stock-inputs"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: elden-ipados-clean-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  IPSW_URL: https://updates.cdn-apple.com/2025SpringFCS/fullrestores/122-77166/DCA6CFE8-90E9-4B92-880D-3DE171798E40/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw
+  SHA_IPSW_DMG: 3f99b859c9728379110b66657c7b15285bcb1925ad8b5726542e2cdcf8b1028d
+  SHA_OS_RAW: d8808bea18b949142b3e47bbcb780c3f22faaacd9b40a88f77c23557181edc9c
+  SHA_KERNELCACHE: f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7
+  SHA_AGENT: dd01b74e4413e0bb72de4a62f3f7675deb5026cad79d376fde6570abd0d012f8
+  SHA_NVT: 413216d0e8738078414fa681262439ab6d1c181f02974215e0394f102fcc08dc
+  # 1.5.10.025 原厂 boot.img（TB322FC_1.5.10.025/boot.img，ZUXOS_1.5.10.025_251214）
+  SHA_STOCK_BOOT: 91ed398d8005fa34c75f87fa3dcabc16eeded396752cf5f81af9e27f0736a2e7
+  # 上游脚本里写死的作者私藏模板 SHA，本 workflow 会把它替换成 SHA_STOCK_BOOT
+  STOCK_SHA_IN_REPO: 8b8e72dad85a65d3bf6fc2c6b2a88064d0487e4696ae578e9fd4c46a33565890
+  # 现生成 parent vbmeta（testkey 签名，chain boot:3 / recovery:1 / vbmeta_system:2，8192B）的期望 SHA
+  SHA_VBMETA_SYNTH: 8e06f15a869eeb48f430a4f640dc9f39b40cc71c3c74429b5dd067f8365139b9
+  SHA_AVBTOOL: 7238c0061f28bcc25a3b775fa4df67d6ca92e0e85b1aed9f3e1c610e2e02757e
+  SHA_TESTKEY: 88bd0278559c5f54b709560987f2f5dd67f1afe42b2c6576a2d5fdf5fe0c6d69
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 360
+    steps:
+      - name: Check out fork
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 在 runner 镜像自带的 Xcode 里挑出带 iPhoneOS SDK 26.2 的那个，统计并删除其余
+      # Xcode 和模拟器 runtime，腾出空间给 6.8 GB IPSW / 5.1 GB OS.dmg / 6.1 GB OS.raw。
+      - name: Pick Xcode with iPhoneOS SDK 26.2 and free disk space
+        run: |
+          set -euo pipefail
+          echo "=== disk before ==="; df -h /
+          shopt -s nullglob
+          PICK=""
+          for app in /Applications/Xcode*.app; do
+            sd="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
+            echo "$app  ->  iPhoneOS SDK ${sd:-?}"
+            if [ "$sd" = "26.2" ] && [ -z "$PICK" ]; then PICK="$app"; fi
+          done
+          if [ -z "$PICK" ]; then
+            # 镜像里没留 26.2 时退回 iPhoneOS SDK 最新的那个 Xcode（非作者验证过的工具链，仅警告）
+            echo "::warning::runner 镜像里没有带 iPhoneOS SDK 26.2 的 Xcode，退回最新版 Xcode"
+            BEST=""
+            for app in /Applications/Xcode*.app; do
+              sd="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
+              [ -n "$sd" ] || continue
+              if [ -z "$BEST" ] || [ "$(printf '%s\n%s\n' "$BEST" "$sd" | sort -V | tail -1)" = "$sd" ]; then BEST="$sd"; PICK="$app"; fi
+            done
+          fi
+          if [ -z "$PICK" ]; then
+            echo "::error::runner 镜像里找不到任何带 iPhoneOS SDK 的 Xcode（见上面列表）"; exit 1
+          fi
+          echo "picked: $PICK"
+          for app in /Applications/Xcode*.app; do
+            [ "$app" = "$PICK" ] || sudo rm -rf "$app"
+          done
+          sudo rm -rf /Library/Developer/CoreSimulator/Images/* || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Volumes/* || true
+          rm -rf "$HOME/Library/Developer/CoreSimulator/Caches" || true
+          sudo xcode-select --switch "$PICK/Contents/Developer"
+          echo "DEVELOPER_DIR=$PICK/Contents/Developer" >> "$GITHUB_ENV"
+          echo "=== disk after ==="; df -h /
+
+      # 构建要的 llvm 目录里必须同时有 clang / llvm-objcopy / llvm-lib / llvm-rc
+      # （llvm@20 自带）和 lld-link（在 lld@20 里）→ 自己拼一个 inputs/llvm-bin。
+      - name: Assemble LLVM 20 toolchain dir (clang + llvm-objcopy + llvm-lib + llvm-rc + lld-link)
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iPhoneOS SDK: $sdk"
+          if [ "$sdk" != "26.2" ]; then echo "::warning::iPhoneOS SDK 是 $sdk，作者验证过的工具链是 26.2（继续构建，结果可能不同）"; fi
+
+          LLVM="$(brew --prefix llvm@20 2>/dev/null || true)"
+          [ -x "$LLVM/bin/clang" ] || brew install llvm@20
+          LLVM="$(brew --prefix llvm@20)"
+          LLD="$(brew --prefix lld@20 2>/dev/null || true)"
+          [ -x "$LLD/bin/lld-link" ] || brew install lld@20
+          LLD="$(brew --prefix lld@20)"
+
+          TOOLS="$GITHUB_WORKSPACE/inputs/llvm-bin"
+          mkdir -p "$TOOLS"
+          for t in clang llvm-objcopy llvm-lib llvm-rc; do
+            src="$LLVM/bin/$t"
+            [ -x "$src" ] || src="$LLVM/bin/$t-20"
+            [ -x "$src" ] || { echo "::error::llvm@20 里找不到 $t"; ls "$LLVM/bin" | head -50; exit 1; }
+            ln -sfn "$src" "$TOOLS/$t"
+          done
+          for t in llvm-ar llvm-nm llvm-objdump; do
+            src="$LLVM/bin/$t"; [ -x "$src" ] || src="$LLVM/bin/$t-20"
+            [ -x "$src" ] && ln -sfn "$src" "$TOOLS/$t" || true
+          done
+          ln -sfn "$LLD/bin/lld-link" "$TOOLS/lld-link"
+          for t in clang llvm-objcopy llvm-lib llvm-rc lld-link; do test -x "$TOOLS/$t"; done
+          ls -la "$TOOLS"
+          "$TOOLS/clang" --version | head -1
+          echo "LLVM_BIN=$TOOLS" >> "$GITHUB_ENV"
+
+      - name: Create Python 3.12 venv and install build dependencies
+        run: |
+          set -euo pipefail
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -q --upgrade pip
+          .venv/bin/python -m pip install -q -r requirements-build.txt
+          .venv/bin/python -m pip install -q --target "$PWD/inputs/pydeps" lzfse
+          .venv/bin/python -c "import Crypto, sys; sys.path.insert(0,'inputs/pydeps'); import lzfse; print('deps ok')"
+
+      # 上游把作者本机重签的 stock 模板 SHA（8b8e72da…，仓库里没有这个文件）写死在 3 个脚本。
+      # 换成 1.5.10.025 原厂 boot.img 的 SHA：build 会从它的 AVB footer 读 salt 和 props 给新镜像签名，
+      # 审核侧也换成同一常量，前后自洽（已用 avb_guard 验证 1.5.10 boot 通过 check_image）。
+      - name: Patch stock contract hash (8b8e72da… -> 1.5.10 stock boot 91ed398d…)
+        run: |
+          set -euo pipefail
+          .venv/bin/python - <<'PY'
+          import os, pathlib
+          old = os.environ["STOCK_SHA_IN_REPO"]; new = os.environ["SHA_STOCK_BOOT"]
+          total = 0
+          for rel in ("tools/clean_input_check.py", "tools/build_v91_boot.py", "tools/audit_v91_boot.py"):
+              p = pathlib.Path(rel); t = p.read_text()
+              n = t.count(old); assert n >= 1, f"{rel}: old sha not found"
+              p.write_text(t.replace(old, new)); total += n
+              print(f"patched {rel}: {n} occurrence(s)")
+          print("total patched:", total)
+          PY
+          grep -n "$SHA_STOCK_BOOT" tools/clean_input_check.py tools/build_v91_boot.py tools/audit_v91_boot.py | cut -c1-120
+
+      # stock_boot 是 Apple 之外唯一必须你自己提供的大件（96 MiB），放 fork 的 Release 里。
+      - name: Stage stock boot (1.5.10.025 boot.img from Release '${{ inputs.stock_release_tag }}')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p inputs/signing
+          rm -rf "$RUNNER_TEMP/stock-in"; mkdir -p "$RUNNER_TEMP/stock-in"
+          if ! gh release download "${{ inputs.stock_release_tag }}" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/stock-in" --clobber; then
+            echo "::error::找不到 Release '${{ inputs.stock_release_tag }}'。请在 fork 里新建 Release（tag=${{ inputs.stock_release_tag }}），上传 1.5.10.025 固件的 boot.img 后重跑。"
+            exit 1
+          fi
+          ls -la "$RUNNER_TEMP/stock-in"
+          boot="$(find "$RUNNER_TEMP/stock-in" -maxdepth 1 -type f -iname 'boot*.img' | sort | head -1 || true)"
+          [ -n "$boot" ] || boot="$(find "$RUNNER_TEMP/stock-in" -maxdepth 1 -type f -iname '*boot*' ! -iname '*init*' ! -iname '*vbmeta*' | sort | head -1 || true)"
+          if [ -z "$boot" ]; then
+            echo "::error::Release 里没找到 boot.img（文件名以 boot 开头的 .img）。"
+            exit 1
+          fi
+          cp "$boot" inputs/signing/stock_boot.img
+          shasum -a 256 inputs/signing/stock_boot.img
+          got="$(shasum -a 256 inputs/signing/stock_boot.img | cut -d' ' -f1)"
+          if [ "$got" != "$SHA_STOCK_BOOT" ]; then
+            echo "::error::stock_boot.img SHA256=$got，不是 TB322FC ZUXOS 1.5.10.025 的原厂 boot（应为 $SHA_STOCK_BOOT）。确认固件版本/文件是否正确。"
+            exit 1
+          fi
+
+      - name: Fetch touch firmware, WCN firmware, avbtool and AOSP testkey
+        run: |
+          set -euo pipefail
+          mkdir -p inputs/stock/bluetooth/qca/lenovo/tb322fc inputs/signing
+          curl -fL --retry 3 --retry-delay 3 -o inputs/stock/novatek_ts_csot_3k_fw.bin \
+            "https://raw.githubusercontent.com/polygraphene/android_device_lenovo_TB322FC/c9c6a9f1287e5b416c3480c5fe06b23dc54c9ab8/recovery/root/vendor/firmware/novatek_ts_csot_3k_fw.bin"
+          [ "$(shasum -a 256 inputs/stock/novatek_ts_csot_3k_fw.bin | cut -d' ' -f1)" = "$SHA_NVT" ]
+          base="https://raw.githubusercontent.com/mydanyi/armadaos-freedom/8d85484e0c7d1f3e34875b0ea405cb30c6095532/system_files/usr/lib/firmware"
+          curl -fL --retry 3 -o inputs/stock/bluetooth/qca/brhbtfw20.tlv        "$base/qca/brhbtfw20.tlv"
+          curl -fL --retry 3 -o inputs/stock/bluetooth/qca/brhperifw20.tlv      "$base/qca/brhperifw20.tlv"
+          curl -fL --retry 3 -o inputs/stock/bluetooth/qca/brhperinv20.bin      "$base/qca/brhperinv20.bin"
+          curl -fL --retry 3 -o inputs/stock/bluetooth/qca/tmel_peach_20.elf    "$base/qca/tmel_peach_20.elf"
+          curl -fL --retry 3 -o inputs/stock/bluetooth/qca/lenovo/tb322fc/brhbtnv20.bin "$base/qca/lenovo/tb322fc/brhbtnv20.bin"
+          curl -fL --retry 3 -o inputs/signing/avbtool.py \
+            "https://raw.githubusercontent.com/showdo/AOSP-Testkey-BootSigner/0afc0203d9e28b37499f895bf1d4cf4e2f9c661a/tools/avbtool.py"
+          curl -fL --retry 3 -o inputs/signing/testkey_rsa4096.pem \
+            "https://raw.githubusercontent.com/showdo/AOSP-Testkey-BootSigner/0afc0203d9e28b37499f895bf1d4cf4e2f9c661a/tools/pem/testkey_rsa4096.pem"
+          [ "$(shasum -a 256 inputs/signing/avbtool.py | cut -d' ' -f1)" = "$SHA_AVBTOOL" ]
+          [ "$(shasum -a 256 inputs/signing/testkey_rsa4096.pem | cut -d' ' -f1)" = "$SHA_TESTKEY" ]
+          .venv/bin/python inputs/signing/avbtool.py version
+
+          # ---- 现生成 parent vbmeta：testkey 签名、rollback_index 0、location 0，
+          #      chain 必须齐 boot:3 / recovery:1 / vbmeta_system:2（avb_guard.check_image 校验）
+          .venv/bin/python inputs/signing/avbtool.py extract_public_key \
+            --key inputs/signing/testkey_rsa4096.pem --output inputs/signing/testkey.pub.avb
+          .venv/bin/python inputs/signing/avbtool.py make_vbmeta_image \
+            --output inputs/signing/parent_vbmeta.img \
+            --algorithm SHA256_RSA4096 --key inputs/signing/testkey_rsa4096.pem --rollback_index 0 \
+            --chain_partition boot:3:inputs/signing/testkey.pub.avb \
+            --chain_partition recovery:1:inputs/signing/testkey.pub.avb \
+            --chain_partition vbmeta_system:2:inputs/signing/testkey.pub.avb
+          .venv/bin/python - <<'PY'
+          import os
+          p = "inputs/signing/parent_vbmeta.img"
+          n = os.path.getsize(p)
+          with open(p, "ab") as f:
+              f.write(b"\0" * (8192 - n))
+          print("parent_vbmeta padded:", n, "->", os.path.getsize(p))
+          PY
+          got="$(shasum -a 256 inputs/signing/parent_vbmeta.img | cut -d' ' -f1)"
+          echo "parent_vbmeta sha256: $got"
+          [ "$got" = "$SHA_VBMETA_SYNTH" ] || { echo "::error::合成 vbmeta SHA=$got != $SHA_VBMETA_SYNTH"; exit 1; }
+
+      - name: Download iPadOS 17.7.11 (21H461) IPSW and extract kernelcache + OS.dmg
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ipsw" inputs/21H461
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o "$RUNNER_TEMP/ipsw/21H461.ipsw" "$IPSW_URL"
+          ls -la "$RUNNER_TEMP/ipsw/21H461.ipsw"
+          .venv/bin/python - <<'PY'
+          import hashlib, os, plistlib, shutil, struct, sys, zipfile
+          from pathlib import Path
+
+          ipsw = Path(os.environ["RUNNER_TEMP"]) / "ipsw" / "21H461.ipsw"
+          out = Path("inputs/21H461"); out.mkdir(parents=True, exist_ok=True)
+          sys.path.insert(0, os.path.abspath("inputs/pydeps"))
+          import lzfse
+
+          def sha256(p):
+              h = hashlib.sha256()
+              with open(p, "rb") as f:
+                  for b in iter(lambda: f.read(1 << 24), b""):
+                      h.update(b)
+              return h.hexdigest()
+
+          z = zipfile.ZipFile(ipsw)
+          names = set(z.namelist())
+          bm = plistlib.loads(z.read("BuildManifest.plist"))
+          cand = []
+          for ident in bm["BuildIdentities"]:
+              p = ident.get("Manifest", {}).get("KernelCache", {}).get("Info", {}).get("Path")
+              if p and p not in cand:
+                  cand.append(p)
+          print("KernelCache candidates:", cand, flush=True)
+          kc_name = next(p for p in cand if p in names)
+
+          def der(data, at):
+              tag, ln = data[at], data[at + 1]; at += 2
+              if ln & 0x80:
+                  c = ln & 0x7f; ln = int.from_bytes(data[at:at + c], "big"); at += c
+              return tag, at, ln
+
+          data = z.read(kc_name)
+          tag, start, length = der(data, 0)
+          assert tag == 0x30
+          at, items = start, []
+          while at < start + length:
+              _, body, size = der(data, at); items.append(data[body:body + size]); at = body + size
+          assert items[0] == b"IM4P", items[0][:8]
+          raw = lzfse.decompress(items[3])
+          if raw[:4] == b"\xca\xfe\xba\xbe":          # FAT -> arm64 slice
+              count = struct.unpack(">I", raw[4:8])[0]
+              slices = [struct.unpack(">5I", raw[8 + 20 * i:28 + 20 * i]) for i in range(count)]
+              arm64 = [s for s in slices if s[0] == 0x0100000C]
+              assert len(arm64) == 1, slices
+              _, _, off, size, _ = arm64[0]
+              raw = raw[off:off + size]
+          assert raw[:4] == b"\xcf\xfa\xed\xfe"
+          (out / "kernelcache.decompressed").write_bytes(raw)
+          print("kernelcache.decompressed:", len(raw), sha256(out / "kernelcache.decompressed"), flush=True)
+          assert sha256(out / "kernelcache.decompressed") == os.environ["SHA_KERNELCACHE"]
+
+          info = z.getinfo("044-76040-038.dmg")
+          print("OS dmg member:", info.file_size, "bytes (zip", info.compress_size, ")", flush=True)
+          dmg = Path(os.environ["RUNNER_TEMP"]) / "21H461" / "OS.dmg"
+          dmg.parent.mkdir(parents=True, exist_ok=True)
+          with z.open("044-76040-038.dmg") as src, open(dmg, "wb") as dst:
+              shutil.copyfileobj(src, dst, 1 << 24)
+          z.close()
+          ipsw.unlink()                                 # 6.8 GB，用完就删
+          d = sha256(dmg)
+          print("OS.dmg:", dmg.stat().st_size, d, flush=True)
+          assert d == os.environ["SHA_IPSW_DMG"]
+          PY
+          df -h /
+
+      - name: Decode OS.raw (Apple_APFS region) and pull iconservicesagent
+        run: |
+          set -euo pipefail
+          .venv/bin/python -B tools/legacy-workbench/extract_root_apfs.py \
+            --input "$RUNNER_TEMP/21H461/OS.dmg" \
+            --expected-sha256 "$SHA_IPSW_DMG" \
+            --output "$GITHUB_WORKSPACE/inputs/21H461/OS.raw" \
+            --pydeps "$GITHUB_WORKSPACE/inputs/pydeps"
+          got="$(shasum -a 256 inputs/21H461/OS.raw | cut -d' ' -f1)"
+          echo "OS.raw: $got"
+          [ "$got" = "$SHA_OS_RAW" ]
+          rm -f "$RUNNER_TEMP/21H461/OS.dmg"
+
+          MNT="$RUNNER_TEMP/os-mnt"; mkdir -p "$MNT"
+          hdiutil attach -readonly -nobrowse -owners off -imagekey diskimage-class=CRawDiskImage -mountpoint "$MNT" "$GITHUB_WORKSPACE/inputs/21H461/OS.raw"
+          ls -la "$MNT/System/Library/CoreServices/iconservicesagent"
+          cp "$MNT/System/Library/CoreServices/iconservicesagent" inputs/21H461/iconservicesagent
+          hdiutil detach "$MNT"
+          got="$(shasum -a 256 inputs/21H461/iconservicesagent | cut -d' ' -f1)"
+          echo "iconservicesagent: $got"
+          [ "$got" = "$SHA_AGENT" ]
+          df -h /
+
+      - name: Fetch BaseCrypto v1.1.3 and pinned Mu / UniXNU firmware sources
+        run: |
+          set -euo pipefail
+          .venv/bin/python -B tools/fetch_basecrypto.py --output "$GITHUB_WORKSPACE/inputs/basecrypto"
+          .venv/bin/python -B tools/fetch_clean_firmware_sources.py --output "$GITHUB_WORKSPACE/inputs/research"
+          rm -rf "${TMPDIR:-/tmp}/unixnu-elden-downloads" || true
+          df -h /
+
+      - name: Write build inputs.json
+        env:
+          VARIANT: ${{ inputs.variant }}
+        run: |
+          set -euo pipefail
+          .venv/bin/python - <<'PY'
+          import json, os
+          ws = os.environ["GITHUB_WORKSPACE"]
+          cfg = {
+              "llvm": os.environ["LLVM_BIN"],
+              "original_agent": f"{ws}/inputs/21H461/iconservicesagent",
+              "original_kernelcache": f"{ws}/inputs/21H461/kernelcache.decompressed",
+              "os_image": f"{ws}/inputs/21H461/OS.raw",
+              "nvt_firmware": f"{ws}/inputs/stock/novatek_ts_csot_3k_fw.bin",
+              "mu_repository": f"{ws}/inputs/research/mu_wide_platforms",
+              "unixnu_repository": f"{ws}/inputs/research/UniXNU",
+              "crypto": f"{ws}/inputs/basecrypto",
+              "stock_boot": f"{ws}/inputs/signing/stock_boot.img",
+              "parent_vbmeta": f"{ws}/inputs/signing/parent_vbmeta.img",
+              "avbtool": f"{ws}/inputs/signing/avbtool.py",
+              "signing_key": f"{ws}/inputs/signing/testkey_rsa4096.pem",
+          }
+          if os.environ.get("VARIANT") == "bluetooth":
+              cfg["wcn_firmware"] = f"{ws}/inputs/stock/bluetooth"
+          with open(f"{ws}/inputs/inputs.json", "w") as f:
+              json.dump(cfg, f, indent=2)
+          print(json.dumps(cfg, indent=2))
+          PY
+
+      - name: Build boot via tools/build_clean.py
+        env:
+          VARIANT: ${{ inputs.variant }}
+          JOBS: ${{ inputs.jobs }}
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/out/clean-$VARIANT"
+          .venv/bin/python -B tools/build_clean.py \
+            --variant "$VARIANT" \
+            --inputs "$GITHUB_WORKSPACE/inputs/inputs.json" \
+            --output "$OUT" \
+            --target boot \
+            --jobs "$JOBS"
+          df -h /
+
+      - name: Verify outputs and write job summary
+        env:
+          VARIANT: ${{ inputs.variant }}
+        run: |
+          set -euo pipefail
+          OUT="out/clean-$VARIANT"
+          ls -la "$OUT/boot"
+          test -f "$OUT/boot/boot-signed.img"
+          test -f "$OUT/boot/audit.json"
+          SIZE="$(stat -f %z "$OUT/boot/boot-signed.img")"
+          echo "boot-signed.img size: $SIZE"
+          [ "$SIZE" = "100663296" ]
+          SHA="$(shasum -a 256 "$OUT/boot/boot-signed.img" | cut -d' ' -f1)"
+          echo "boot-signed.img sha256: $SHA"
+          .venv/bin/python - "$OUT" "$SHA" <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, sys
+          out, sha = sys.argv[1], sys.argv[2]
+          a = json.load(open(f"{out}/boot/audit.json"))
+          s = json.load(open(f"{out}/build-state.json"))
+          print("## ✅ iPadOS 17.7.11 (21H461) boot 构建完成")
+          print()
+          print(f"- `boot-signed.img` SHA256: `{sha}`")
+          print(f"- build-state complete: `{s.get('complete')}`，已完成阶段: `{len(s.get('completed', {}))}`")
+          for k in ("accepted_static", "rollback_index", "footer_location", "parent_boot_chain_location", "kernel_sha256", "memory_window_bytes", "session", "hardware_tested"):
+              print(f"- audit.{k}: `{a.get(k)}`")
+          print()
+          print("到本次 run 页面底部 **Artifacts** 下载 `boot-signed.img`，然后 Windows 上用 fastboot 刷进 boot_a（需要已解锁 BL）：")
+          print("```")
+          print("fastboot getvar current-slot   # 确认是 a")
+          print("fastboot flash boot boot-signed.img")
+          print("```")
+          print("刷前先 `fastboot getvar battery-soc-ok` / 电量 ≥ 50%；换回原厂用 1.5.10.025 原厂 boot。")
+          PY
+
+      - name: Upload boot image + audit (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: elden-ipados17-boot-${{ inputs.variant }}-run${{ github.run_number }}
+          path: |
+            out/clean-${{ inputs.variant }}/boot/boot-signed.img
+            out/clean-${{ inputs.variant }}/boot/audit.json
+            out/clean-${{ inputs.variant }}/boot/result.json
+            out/clean-${{ inputs.variant }}/build-state.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: elden-ipados17-logs-run${{ github.run_number }}
+          path: out/clean-${{ inputs.variant }}/logs/
+          if-no-files-found: ignore
+          retention-days: 7
