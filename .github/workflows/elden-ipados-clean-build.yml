@@ -45,6 +45,11 @@ on:
         description: "存放 1.5.10.025 boot.img 的 Release tag"
         type: string
         default: "stock-inputs"
+      runner_label:
+        description: "runner 标签：macos-15 = macOS 15.8.3 arm64；macos-15-intel = macOS 15.8.3 x86_64；macos-26-intel = macOS 26.7.3 x86_64"
+        type: choice
+        options: [macos-15, macos-15-intel, macos-26-intel]
+        default: macos-15
 
 permissions:
   contents: read
@@ -73,7 +78,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: ${{ inputs.runner_label }}
     timeout-minutes: 360
     steps:
       # 2026-11-14 的 001054a212 是上游最后一次“从干净源输入重建 GUI/蓝牙 boot 全部通过”的提交
@@ -176,7 +181,7 @@ jobs:
             /usr/local/Cellar/llvm@20
             /usr/local/opt/lld@20
             /usr/local/opt/llvm@20
-          key: brew-llvm20-lld20-${{ runner.arch }}-v1
+          key: brew-llvm20-lld20-${{ inputs.runner_label }}-v2
 
       - name: Assemble LLVM 20 toolchain dir (clang + llvm-objcopy + llvm-lib + llvm-rc + lld-link)
         run: |
@@ -227,7 +232,7 @@ jobs:
             /usr/local/Cellar/llvm@20
             /usr/local/opt/lld@20
             /usr/local/opt/llvm@20
-          key: brew-llvm20-lld20-${{ runner.arch }}-v1
+          key: brew-llvm20-lld20-${{ inputs.runner_label }}-v2
 
       - name: Create Python 3.12 venv and install build dependencies
         run: |
