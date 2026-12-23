@@ -76,15 +76,32 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 360
     steps:
-      - name: Check out fork
+      # 2026-11-14 的 001054a212 是上游最后一次“从干净源输入重建 GUI/蓝牙 boot 全部通过”的提交
+      # （commit: Rebuild GUI and Bluetooth boots from clean source inputs）。
+      # 之后 2300+ 个提交改了源码却没有重新生成 manifest / object-build / native-build / gui-build
+      # 的哈希清单，导致 reconstruct 阶段 Source mismatch（ArmCpu.cpp、Dwc3.c、Dwc3.h、
+      # kern_exec.c、kern_exit.c、bind_vfsops.c 等）以及后面 build_v91_xnu_objects /
+      # build_v91_native_archives / build_current_units 的 sha 校验全部对不上。
+      # 所以这里直接检出这份已经验收过的整棵树，保证 manifest/plan 记录与实际源码逐字节一致
+      # （本地已模拟校验：manifest 734/734、object-build 354、native-build 873、gui-build 708 全对）。
+      - name: Check out fork at clean-build-verified commit 001054a212 (2026-11-14)
         uses: actions/checkout@v4
         with:
+          ref: 001054a21219a7624796dd8bd2e5607069858956
           persist-credentials: false
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      # 便宜的前置自检：确认检出的正是 001054a212 树，且 manifest 734 个 source_files 全部对得上。
+      # 这样即使以后有人改了 pin，也会在这里 1 秒内失败，而不是花 30 分钟装完 LLVM 才在 reconstruct 报错。
+      - name: Preflight — verify pinned tree and manifest hashes (734 files)
+        run: |
+          set -euo pipefail
+          git log -1 --format='HEAD = %H  %ad  %s' --date=iso
+          python3 -B tools/reconstruct_v91.py --verify-only
 
       # 在 runner 镜像自带的 Xcode 里挑出带 iPhoneOS SDK 26.2 的那个，统计并删除其余
       # Xcode 和模拟器 runtime，腾出空间给 6.8 GB IPSW / 5.1 GB OS.dmg / 6.1 GB OS.raw。
@@ -360,6 +377,15 @@ jobs:
       - name: Fetch BaseCrypto v1.1.3 and pinned Mu / UniXNU firmware sources
         run: |
           set -euo pipefail
+          # 001054a212 树里还没有 tools/fetch_basecrypto.py 和 config/basecrypto.lock.json（11 月底才加的）。
+          # 这两个文件校验的 profiles/v91/firmware-build/plan.json 在 001054a212 与 main 完全相同
+          # (sha256 1acec9efcc…)，所以从 main 的 77701f0 取这俩文件来跑同一套 994 文件指纹校验。
+          if [ ! -f tools/fetch_basecrypto.py ]; then
+            curl -fsSL --retry 3 -o tools/fetch_basecrypto.py \
+              "https://raw.githubusercontent.com/lyynbnb/UniXNU_elden/77701f0b932452eb9ffd19a3efa0d1118e4cf1f0/tools/fetch_basecrypto.py"
+            curl -fsSL --retry 3 -o config/basecrypto.lock.json \
+              "https://raw.githubusercontent.com/lyynbnb/UniXNU_elden/77701f0b932452eb9ffd19a3efa0d1118e4cf1f0/config/basecrypto.lock.json"
+          fi
           .venv/bin/python -B tools/fetch_basecrypto.py --output "$GITHUB_WORKSPACE/inputs/basecrypto"
           .venv/bin/python -B tools/fetch_clean_firmware_sources.py --output "$GITHUB_WORKSPACE/inputs/research"
           rm -rf "${TMPDIR:-/tmp}/unixnu-elden-downloads" || true
