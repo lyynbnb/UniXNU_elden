@@ -430,6 +430,10 @@ def build_ufs():
     t = once(t, '  // Deliberately unavailable to the unqualified persistent-Data branch.\n  return native_data_persist_state==0&&native_owner_data_seed_size==536870912ULL&&\n    native_owner_cache_status==0&&native_owner_data_status==0&&elden_recovery_armed();',
         '  bool dataQualified=native_data_persist_state==0&&(native_owner_data_seed_size==536870912ULL||native_owner_data_seed_size==2147483648ULL||native_owner_data_seed_size==118111600640ULL);\n#if defined(ELDEN_DATA_STORE) && ELDEN_DATA_STORE\n  dataQualified=dataQualified||elden_data_rpc_ready();\n#endif\n  return dataQualified&&native_owner_cache_status==0&&native_owner_data_status==0&&elden_recovery_armed();',
         'sdam deadline guard')
+    # EldenDataStore.inc is included after this file in NativeUfs.cpp; declare
+    # the weak RPC readiness hook before our persistent-Data branch calls it.
+    decl_anchor = 'extern "C" uint64_t native_owner_data_seed_size;'
+    t = once(t, decl_anchor, decl_anchor + '\n#if defined(ELDEN_DATA_STORE) && ELDEN_DATA_STORE\nextern "C" int elden_data_rpc_ready(void);\n#endif', 'sdam rpc forward declaration')
     p.write_text(t, newline='\n')
 
     # Short boot-arg aliases: edw / edi / edb (fits in the 1023-byte limit)
@@ -529,6 +533,17 @@ def build_ramblock():
     src_dir.mkdir(parents=True)
     for n, p in srcs.items(): shutil.copyfile(p, src_dir / n)
     run([sys.executable, ROOT / 'scripts/patch-elden-data-store.py', '--ramblock', src_dir], cwd=ROOT)
+    # The fixed Data pool occupies the tail of the old userdata partition and
+    # has never held a SHNGDATA store. checkHeader()==1 already proves there is
+    # no SHNGDATA magic, so old filesystem bytes at window block 0 must not veto
+    # the reviewed first initialization (edi/edb are still required).
+    pp = src_dir / 'PersistOverlay.h'; pt = pp.read_text()
+    old_zero = ('      unsigned nonzero=0;for(unsigned i=0;i<kBlock;i++)nonzero|=block[i];\n'
+                '      if(header!=1 || nonzero)return Open::Failed;')
+    pt = once(pt, old_zero, '      // No SHNGDATA magic (header==1): safe to initialize the reviewed pool.\n'
+                            '      if(header!=1)return Open::Failed;',
+              'persist header foreign-data initialization')
+    pp.write_text(pt, newline='\n')
     ov2 = json.loads(json.dumps(ov))
     patch_overlay(ov2, {f.name: f for f in src_dir.iterdir() if f.is_file()})
     ovp = POST / 'NativeRamBlock.overlay.json'; ovp.write_text(json.dumps(ov2, indent=1))
@@ -627,12 +642,27 @@ def build_kern_exec():
             if 'contents' in n: find(n['contents'])
     find(ov['roots'])
     if 'EldenIconCpuStage.inc' not in repl: raise RuntimeError('IconCpu stage source missing in kern_exec overlay')
-    # Watchdog: accept 110 GiB + 2 GiB + 512 MiB
+    # Watchdog: accept 110 GiB + 2 GiB + 512 MiB; on persistent Data a second
+    # boot finds disabled.plist / disabled.migrated already present and must
+    # reuse them instead of failing with EEXIST (which panics kern_exec).
     if 'EldenWatchdogPolicy.inc' in repl:
         p = repl['EldenWatchdogPolicy.inc']; t = p.read_text()
         t = once(t, 'native_owner_data_seed_size != UINT64_C(536870912))',
             'native_owner_data_seed_size != UINT64_C(536870912) && native_owner_data_seed_size != UINT64_C(2147483648) && native_owner_data_seed_size != UINT64_C(118111600640))',
             'watchdog seed size')
+        t = once(t, '#include <sys/stat.h>\n',
+            '#include <sys/stat.h>\nextern volatile uint32_t native_data_persist_state;\n',
+            'watchdog persistent state declaration')
+        t = once(t, '    if ((error = open(p, &op, &result))) goto done;',
+            '    if ((error = open(p, &op, &result))) {\n'
+            '        if (error == EEXIST && native_data_persist_state == 2) { error = 0; fd = -1; goto done; }\n'
+            '        goto done;\n'
+            '    }',
+            'watchdog policy EEXIST reuse')
+        t = once(t, 'if(!error){struct close_args cl={.fd=result};error=sys_close(p,&cl,&result);}',
+            'if(!error){struct close_args cl={.fd=result};error=sys_close(p,&cl,&result);}\n'
+            '            else if(error==EEXIST && native_data_persist_state==2) error=0;',
+            'watchdog marker EEXIST reuse')
         p.write_text(t, newline='\n')
     # IconCpu: allow 110G seed and reuse files on persistent Data
     p = repl['EldenIconCpuStage.inc']; t = p.read_text()
