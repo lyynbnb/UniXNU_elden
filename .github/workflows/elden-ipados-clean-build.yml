@@ -46,16 +46,16 @@ on:
         type: string
         default: "stock-inputs"
       runner_label:
-        description: "runner 标签：macos-15 = macOS 15.8.3 arm64；macos-15-intel = macOS 15.8.3 x86_64；macos-26-intel = macOS 26.7.3 x86_64"
+        description: "runner 标签：macos-15 = macOS 15.8.3 arm64；macos-15-intel = macOS 15.8.3 x86_64；macos-26-intel = macOS 26.7.3 x86_64（已实测：加 codesign --pagesize 4096 补丁后产物与冻结值逐字节一致）"
         type: choice
         options: [macos-15, macos-15-intel, macos-26-intel]
-        default: macos-15-intel
+        default: macos-26-intel
 
 permissions:
   contents: read
 
 concurrency:
-  group: elden-ipados-clean-${{ github.ref }}
+  group: elden-ipados-clean-${{ github.ref }}-${{ inputs.runner_label }}
   cancel-in-progress: false
 
 env:
@@ -272,6 +272,32 @@ jobs:
           print("total patched:", total)
           PY
           grep -n "$SHA_STOCK_BOOT" tools/clean_input_check.py tools/build_v91_boot.py tools/audit_v91_boot.py | cut -c1-120
+
+      # 冻结哈希门禁的来源：v91 的 icon dylib/agent 是在 macOS 15 上按 codesign 默认 4KiB 页粒度签出来的
+      # （CodeDirectory 14 个页哈希）。macOS 26 的 codesign 对 arm64 默认改用 16KiB 页（4 个页哈希），
+      # 同一份机器码只因为签名尾不同变成 360237d9…。macos-26-intel 实测：加 --pagesize 4096 后产物与
+      # 冻结值 f748e9cf… 逐字节一致（探针 run 51396866222，byte_identical=true）。
+      # 旧脚本 build_elden_bluetool.py / build_elden_wifi_userspace.py 本来就显式带 --pagesize 4096，
+      # 这里给 build_icon_v91.py 和 prepare_icon_agent_v91.py 补上同样的参数，让 macOS 26 池也能过字节门禁。
+      - name: Patch codesign to 4KiB page granularity (reproduce frozen v91 signatures on macOS 26)
+        run: |
+          set -euo pipefail
+          .venv/bin/python - <<'PY'
+          import pathlib
+          edits = [
+              ("tools/build_icon_v91.py",
+               "['codesign','--force','--sign','-',str(lib)]",
+               "['codesign','--force','--sign','-','--pagesize','4096',str(lib)]"),
+              ("tools/prepare_icon_agent_v91.py",
+               "['codesign','--force','--sign','-','--identifier',identifier,'--entitlements',str(ep),str(agent)]",
+               "['codesign','--force','--sign','-','--pagesize','4096','--identifier',identifier,'--entitlements',str(ep),str(agent)]"),
+          ]
+          for rel, old, new in edits:
+              p = pathlib.Path(rel); t = p.read_text()
+              assert t.count(old) == 1, f"{rel}: old codesign line matched {t.count(old)} times"
+              p.write_text(t.replace(old, new)); print("patched", rel)
+          PY
+          grep -n "pagesize" tools/build_icon_v91.py tools/prepare_icon_agent_v91.py | cut -c1-160
 
       # stock_boot 是 Apple 之外唯一必须你自己提供的大件（96 MiB），放 fork 的 Release 里。
       - name: Stage stock boot (1.5.10.025 boot.img from Release '${{ inputs.stock_release_tag }}')
