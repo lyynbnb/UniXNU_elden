@@ -109,7 +109,7 @@ jobs:
       # 360237d9… != 冻结值 f748e9cf…，prepare_icon_agent_v91.py 直接拒绝（字节级门禁）。
       # 所以先挑 SDK 26.2 且 clang 含 1700.6.4.2 的 Xcode（镜像里还有 26.3 = 17C529，也带 iPhoneOS 26.2 SDK）；
       # 没匹配到就退回最新的 SDK 26.2 Xcode（即 26.3），再不行退回最新 SDK。
-      - name: Pick Xcode by clang version (want 1700.6.4.2 + iPhoneOS SDK 26.2) and free disk space
+      - name: Pick Xcode by clang version (want 1700.6.4.2 + iPhoneOS SDK 26.2)
         run: |
           set -euo pipefail
           echo "=== disk before ==="; df -h /
@@ -149,13 +149,10 @@ jobs:
           fi
           echo "picked: $PICK  —— $WHY"
           if ! printf '%s' "$WHY" | grep -q '1700.6.4.2'; then echo "::warning::所选 Xcode 的 clang 不是作者的 1700.6.4.2：$WHY"; fi
-          for app in /Applications/Xcode*.app; do
-            [ "$app" = "$PICK" ] || sudo rm -rf "$app"
-          done
-          sudo rm -rf /Library/Developer/CoreSimulator/Images/* || true
-          sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* || true
-          sudo rm -rf /Library/Developer/CoreSimulator/Volumes/* || true
-          rm -rf "$HOME/Library/Developer/CoreSimulator/Caches" || true
+          # 不再删其他 Xcode / 模拟器 runtime：run #7 的日志显示磁盘本来就有 132 GiB 空闲（325Gi/132Gi Avail），
+          # 够 IPSW 6.8G + OS.dmg 5.1G + OS.raw 6.1G 用；而 `sudo rm -rf .../CoreSimulator/Volumes/*`
+          # 在只读挂载的 iOS 26.2.simruntime 上刷出海量 "Read-only file system" 错误把日志撑爆，并卡了 40+ 分钟没完
+          # （run #4 同一步也要 6m19s）。这里只做 xcode-select 切换，直接省掉这几分钟/避免卡死。
           sudo xcode-select --switch "$PICK/Contents/Developer"
           echo "DEVELOPER_DIR=$PICK/Contents/Developer" >> "$GITHUB_ENV"
           xcodebuild -version
