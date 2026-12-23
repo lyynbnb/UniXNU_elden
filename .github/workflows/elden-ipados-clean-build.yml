@@ -1,7 +1,7 @@
 # ============================================================================
 # Lenovo Legion Y700 Gen 4 (TB322FC / SM8750P) — iPadOS 17.7.11 (21H461) boot
 # 用 zenkernelsam/UniXNU_elden 的 tools/build_clean.py 在 GitHub macOS runner
-# 上从零构建（macos-26-intel x64 + Xcode 26.2 + iOS SDK 26.2 + Homebrew LLVM 20）。
+# 上从零构建（macos-26 arm64 + Xcode 26.3/26.2 + iOS SDK 26.2 + Homebrew LLVM 20）。
 #
 # 用法（在你自己的 fork 里）：
 #   1. Fork zenkernelsam/UniXNU_elden 到你自己的 GitHub 账号（公开仓库，Actions 免费）。
@@ -73,7 +73,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 360
     steps:
       # 2026-11-14 的 001054a212 是上游最后一次“从干净源输入重建 GUI/蓝牙 boot 全部通过”的提交
@@ -164,17 +164,21 @@ jobs:
 
       # 构建要的 llvm 目录里必须同时有 clang / llvm-objcopy / llvm-lib / llvm-rc
       # （llvm@20 自带）和 lld-link（在 lld@20 里）→ 自己拼一个 inputs/llvm-bin。
-      # run#4 里这一步花了 25 分钟：镜像自带 llvm@20，但没带 lld@20，intel 上 brew 没 bottle 只能源码编。
+      # run#4 里这一步花了 25 分钟：镜像自带 llvm@20，但没带 lld@20，intel 上 brew 没 bottle 只能源码编（arm64 有 bottle，应该很快）。
       # 把 Cellar 缓存下来，后续重跑几秒恢复（第一次仍要编 25 分钟，跑完 post 阶段自动存缓存）。
       - name: Restore Homebrew llvm@20 / lld@20 cache (skip 25 min source build on re-runs)
         uses: actions/cache@v4
         with:
           path: |
+            /opt/homebrew/Cellar/lld@20
+            /opt/homebrew/Cellar/llvm@20
+            /opt/homebrew/opt/lld@20
+            /opt/homebrew/opt/llvm@20
             /usr/local/Cellar/lld@20
             /usr/local/Cellar/llvm@20
             /usr/local/opt/lld@20
             /usr/local/opt/llvm@20
-          key: brew-llvm20-lld20-macos26intel-v1
+          key: brew-llvm20-lld20-${{ runner.arch }}-v1
 
       - name: Assemble LLVM 20 toolchain dir (clang + llvm-objcopy + llvm-lib + llvm-rc + lld-link)
         run: |
