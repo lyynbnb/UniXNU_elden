@@ -1,0 +1,59 @@
+name: "icon-probe26-pagesize: frozen v91 dylib on macos-26-intel with codesign -P 4096"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - name: Check out pinned clean-build tree 001054a212
+        uses: actions/checkout@v4
+        with:
+          ref: 001054a21219a7624796dd8bd2e5607069858956
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Host and toolchain info
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -a
+          ls -d /Applications/Xcode*.app
+          sudo xcode-select --switch /Applications/Xcode_26.3.app
+          xcodebuild -version
+          xcrun --sdk iphoneos clang --version
+          echo "SDK=$(xcrun --sdk iphoneos --show-sdk-version)"
+      - name: Patch codesign to 4KiB page granularity (match macOS 15-intel signature)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("tools/build_icon_v91.py"); t = p.read_text()
+          old = "['codesign','--force','--sign','-',str(lib)]"
+          new = "['codesign','--force','--sign','-','--pagesize','4096',str(lib)]"
+          assert t.count(old) == 1
+          p.write_text(t.replace(old, new))
+          print("patched build_icon_v91.py codesign pagesize=4096")
+          PY
+      - name: Build frozen v91 icon dylib with 4KiB pagesize
+        run: |
+          set -euo pipefail
+          python3 -B tools/build_icon_v91.py --output out/icon
+          cat out/icon/result.json
+          shasum -a 256 out/icon/EldenIconCpuMode.dylib | tee sha.txt
+      - name: Upload probe artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: icon-probe26-pagesize-dylib
+          path: |
+            out/icon
+            sha.txt
+          if-no-files-found: warn
