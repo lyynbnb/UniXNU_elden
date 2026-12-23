@@ -1,0 +1,887 @@
+name: Y700 Gen4 TB322FC · iPadOS 17.7.11 GPU (A830 Native Metal, GUI)
+'on':
+  workflow_dispatch: null
+permissions:
+  contents: read
+concurrency:
+  group: elden-gpu-gui-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  IPSW_URL: https://updates.cdn-apple.com/2025SpringFCS/fullrestores/122-77166/DCA6CFE8-90E9-4B92-880D-3DE171798E40/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw
+  SHA_IPSW_DMG: 3f99b859c9728379110b66657c7b15285bcb1925ad8b5726542e2cdcf8b1028d
+  SHA_OS_RAW: d8808bea18b949142b3e47bbcb780c3f22faaacd9b40a88f77c23557181edc9c
+  SHA_KERNELCACHE: f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7
+  SHA_AGENT: dd01b74e4413e0bb72de4a62f3f7675deb5026cad79d376fde6570abd0d012f8
+  SHA_NVT: 413216d0e8738078414fa681262439ab6d1c181f02974215e0394f102fcc08dc
+  SHA_STOCK_BOOT: 91ed398d8005fa34c75f87fa3dcabc16eeded396752cf5f81af9e27f0736a2e7
+  STOCK_SHA_IN_REPO: 8b8e72dad85a65d3bf6fc2c6b2a88064d0487e4696ae578e9fd4c46a33565890
+  SHA_VBMETA_SYNTH: 8e06f15a869eeb48f430a4f640dc9f39b40cc71c3c74429b5dd067f8365139b9
+  SHA_AVBTOOL: 7238c0061f28bcc25a3b775fa4df67d6ca92e0e85b1aed9f3e1c610e2e02757e
+  SHA_TESTKEY: 88bd0278559c5f54b709560987f2f5dd67f1afe42b2c6576a2d5fdf5fe0c6d69
+jobs:
+  baseline-gui:
+    runs-on: macos-26-intel
+    timeout-minutes: 300
+    steps:
+    - name: Check out fixed GPU baseline a13e5087 (clean GUI source tree)
+      uses: actions/checkout@v4
+      with:
+        ref: a13e5087a8651b3185a0855eacf94923a21e97eb
+        persist-credentials: false
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Preflight — verify pinned tree and manifest hashes (734 files)
+      run: |
+        set -euo pipefail
+        git log -1 --format='HEAD = %H  %ad  %s' --date=iso
+        python3 -B tools/reconstruct_v91.py --verify-only
+    - name: Pick Xcode by clang version (want 1700.6.4.2 + iPhoneOS SDK 26.2)
+      run: |
+        set -euo pipefail
+        echo "=== disk before ==="; df -h /
+        shopt -s nullglob
+        PICK=""; WHY=""
+        for app in /Applications/Xcode*.app; do
+          # Xcode_26.2.0.app / Xcode.app 等是软链接（指向 Xcode_26.2.app 这种真身），必须跳过：
+          # 否则会选中软链接、随后把真身 rm 掉 -> xcode-select: invalid developer directory
+          if [ -L "$app" ]; then continue; fi
+          sd="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
+          cv="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos clang --version 2>/dev/null | head -1 || true)"
+          echo "$app  ->  iPhoneOS SDK ${sd:-?}  |  ${cv:-?}"
+          if [ -z "$PICK" ] && [ "$sd" = "26.2" ] && printf '%s' "$cv" | grep -q '1700\.6\.4\.2'; then
+            PICK="$app"; WHY="SDK 26.2 + clang-1700.6.4.2（与作者 icon-build.json 一致）"
+          fi
+        done
+        if [ -z "$PICK" ]; then
+          for app in /Applications/Xcode*.app; do
+            if [ -L "$app" ]; then continue; fi
+            sd="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
+            if [ "$sd" = "26.2" ]; then PICK="$app"; WHY="fallback: 最新的 SDK 26.2 Xcode（clang 与作者不同，字节哈希门禁可能还会挂）"; fi
+          done
+        fi
+        if [ -z "$PICK" ]; then
+          # 镜像里没留 26.2 时退回 iPhoneOS SDK 最新的那个 Xcode（非作者验证过的工具链，仅警告）
+          echo "::warning::runner 镜像里没有带 iPhoneOS SDK 26.2 的 Xcode，退回最新版 Xcode"
+          BEST=""
+          for app in /Applications/Xcode*.app; do
+            if [ -L "$app" ]; then continue; fi
+            sd="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
+            [ -n "$sd" ] || continue
+            if [ -z "$BEST" ] || [ "$(printf '%s\n%s\n' "$BEST" "$sd" | sort -V | tail -1)" = "$sd" ]; then BEST="$sd"; PICK="$app"; WHY="fallback: 最新 SDK $sd"; fi
+          done
+        fi
+        if [ -z "$PICK" ]; then
+          echo "::error::runner 镜像里找不到任何带 iPhoneOS SDK 的 Xcode（见上面列表）"; exit 1
+        fi
+        echo "picked: $PICK  —— $WHY"
+        if ! printf '%s' "$WHY" | grep -q '1700.6.4.2'; then echo "::warning::所选 Xcode 的 clang 不是作者的 1700.6.4.2：$WHY"; fi
+        # 不再删其他 Xcode / 模拟器 runtime：run #7 的日志显示磁盘本来就有 132 GiB 空闲（325Gi/132Gi Avail），
+        # 够 IPSW 6.8G + OS.dmg 5.1G + OS.raw 6.1G 用；而 `sudo rm -rf .../CoreSimulator/Volumes/*`
+        # 在只读挂载的 iOS 26.2.simruntime 上刷出海量 "Read-only file system" 错误把日志撑爆，并卡了 40+ 分钟没完
+        # （run #4 同一步也要 6m19s）。这里只做 xcode-select 切换，直接省掉这几分钟/避免卡死。
+        sudo xcode-select --switch "$PICK/Contents/Developer"
+        # profiles/v91/native-build/plan.json 里 568/608 个编译命令写死了
+        #   -isysroot /Applications/Xcode.app/.../iPhoneOS26.2.sdk（模板 31 还有 -I 同路径）
+        # runner 的 /Applications/Xcode.app 默认是 Xcode 16.4（SDK 18.5），必须改指向选中的 Xcode。
+        if [ "$PICK" != "/Applications/Xcode.app" ]; then
+          sudo rm -rf /Applications/Xcode.app
+          sudo ln -s "$PICK" /Applications/Xcode.app
+          echo "/Applications/Xcode.app -> $PICK"
+        fi
+        if [ ! -d /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.2.sdk ]; then
+          echo "::error::/Applications/Xcode.app 下没有 iPhoneOS26.2.sdk，native 阶段的 -isysroot 会找不到"; exit 1
+        fi
+        echo "DEVELOPER_DIR=$PICK/Contents/Developer" >> "$GITHUB_ENV"
+        xcodebuild -version
+        xcrun --sdk iphoneos clang --version | head -2
+        echo "=== disk after ==="; df -h /
+    - name: Restore Homebrew llvm@20 / lld@20 cache (skip 25 min source build on re-runs)
+      id: brewcache
+      uses: actions/cache@v4
+      with:
+        path: |
+          /opt/homebrew/Cellar/lld@20
+          /opt/homebrew/Cellar/llvm@20
+          /opt/homebrew/opt/lld@20
+          /opt/homebrew/opt/llvm@20
+          /usr/local/Cellar/lld@20
+          /usr/local/Cellar/llvm@20
+          /usr/local/opt/lld@20
+          /usr/local/opt/llvm@20
+        key: brew-llvm20-lld20-macos-26-intel-v2
+    - name: Assemble LLVM 20 toolchain dir (clang + llvm-objcopy + llvm-lib + llvm-rc + lld-link)
+      run: |
+        set -euo pipefail
+        xcodebuild -version
+        sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+        echo "iPhoneOS SDK: $sdk"
+        if [ "$sdk" != "26.2" ]; then echo "::warning::iPhoneOS SDK 是 $sdk，作者验证过的工具链是 26.2（继续构建，结果可能不同）"; fi
+
+        LLVM="$(brew --prefix llvm@20 2>/dev/null || true)"
+        [ -x "$LLVM/bin/clang" ] || brew install llvm@20
+        LLVM="$(brew --prefix llvm@20)"
+        LLD="$(brew --prefix lld@20 2>/dev/null || true)"
+        [ -x "$LLD/bin/lld-link" ] || brew install lld@20
+        LLD="$(brew --prefix lld@20)"
+
+        TOOLS="$GITHUB_WORKSPACE/inputs/llvm-bin"
+        mkdir -p "$TOOLS"
+        for t in clang llvm-objcopy llvm-lib llvm-rc; do
+          src="$LLVM/bin/$t"
+          [ -x "$src" ] || src="$LLVM/bin/$t-20"
+          [ -x "$src" ] || { echo "::error::llvm@20 里找不到 $t"; ls "$LLVM/bin" | head -50; exit 1; }
+          ln -sfn "$src" "$TOOLS/$t"
+        done
+        for t in llvm-ar llvm-nm llvm-objdump; do
+          src="$LLVM/bin/$t"; [ -x "$src" ] || src="$LLVM/bin/$t-20"
+          [ -x "$src" ] && ln -sfn "$src" "$TOOLS/$t" || true
+        done
+        ln -sfn "$LLD/bin/lld-link" "$TOOLS/lld-link"
+        for t in clang llvm-objcopy llvm-lib llvm-rc lld-link; do test -x "$TOOLS/$t"; done
+        ls -la "$TOOLS"
+        "$TOOLS/clang" --version | head -1
+        echo "LLVM_BIN=$TOOLS" >> "$GITHUB_ENV"
+    - name: Save Homebrew llvm/lld cache immediately (even if later build steps fail)
+      if: steps.brewcache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          /opt/homebrew/Cellar/lld@20
+          /opt/homebrew/Cellar/llvm@20
+          /opt/homebrew/opt/lld@20
+          /opt/homebrew/opt/llvm@20
+          /usr/local/Cellar/lld@20
+          /usr/local/Cellar/llvm@20
+          /usr/local/opt/lld@20
+          /usr/local/opt/llvm@20
+        key: brew-llvm20-lld20-macos-26-intel-v2
+    - name: Create Python 3.12 venv and install build dependencies
+      run: |
+        set -euo pipefail
+        python3 -m venv .venv
+        .venv/bin/python -m pip install -q --upgrade pip
+        .venv/bin/python -m pip install -q -r requirements-build.txt
+        .venv/bin/python -m pip install -q --target "$PWD/inputs/pydeps" lzfse
+        .venv/bin/python -c "import Crypto, sys; sys.path.insert(0,'inputs/pydeps'); import lzfse; print('deps ok')"
+    - name: Patch stock contract hash (8b8e72da… -> 1.5.10 stock boot 91ed398d…)
+      run: |
+        set -euo pipefail
+        .venv/bin/python - <<'PY'
+        import os, pathlib
+        old = os.environ["STOCK_SHA_IN_REPO"]; new = os.environ["SHA_STOCK_BOOT"]
+        total = 0
+        for rel in ("tools/clean_input_check.py", "tools/build_v91_boot.py", "tools/audit_v91_boot.py"):
+            p = pathlib.Path(rel); t = p.read_text()
+            n = t.count(old); assert n >= 1, f"{rel}: old sha not found"
+            p.write_text(t.replace(old, new)); total += n
+            print(f"patched {rel}: {n} occurrence(s)")
+        print("total patched:", total)
+        PY
+        grep -n "$SHA_STOCK_BOOT" tools/clean_input_check.py tools/build_v91_boot.py tools/audit_v91_boot.py | cut -c1-120
+    - name: Stage stock boot (1.5.10.025 boot.img from Release 'stock-inputs')
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        mkdir -p inputs/signing
+        rm -rf "$RUNNER_TEMP/stock-in"; mkdir -p "$RUNNER_TEMP/stock-in"
+        if ! gh release download "stock-inputs" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/stock-in" --clobber; then
+          echo "::error::找不到 Release 'stock-inputs'。请在 fork 里新建 Release（tag=stock-inputs），上传 1.5.10.025 固件的 boot.img 后重跑。"
+          exit 1
+        fi
+        ls -la "$RUNNER_TEMP/stock-in"
+        boot="$(find "$RUNNER_TEMP/stock-in" -maxdepth 1 -type f -iname 'boot*.img' | sort | head -1 || true)"
+        [ -n "$boot" ] || boot="$(find "$RUNNER_TEMP/stock-in" -maxdepth 1 -type f -iname '*boot*' ! -iname '*init*' ! -iname '*vbmeta*' | sort | head -1 || true)"
+        if [ -z "$boot" ]; then
+          echo "::error::Release 里没找到 boot.img（文件名以 boot 开头的 .img）。"
+          exit 1
+        fi
+        cp "$boot" inputs/signing/stock_boot.img
+        shasum -a 256 inputs/signing/stock_boot.img
+        got="$(shasum -a 256 inputs/signing/stock_boot.img | cut -d' ' -f1)"
+        if [ "$got" != "$SHA_STOCK_BOOT" ]; then
+          echo "::error::stock_boot.img SHA256=$got，不是 TB322FC ZUXOS 1.5.10.025 的原厂 boot（应为 $SHA_STOCK_BOOT）。确认固件版本/文件是否正确。"
+          exit 1
+        fi
+    - name: Fetch touch firmware, WCN firmware, avbtool and AOSP testkey
+      run: |
+        set -euo pipefail
+        mkdir -p inputs/stock/bluetooth/qca/lenovo/tb322fc inputs/signing
+        curl -fL --retry 3 --retry-delay 3 -o inputs/stock/novatek_ts_csot_3k_fw.bin \
+          "https://raw.githubusercontent.com/polygraphene/android_device_lenovo_TB322FC/c9c6a9f1287e5b416c3480c5fe06b23dc54c9ab8/recovery/root/vendor/firmware/novatek_ts_csot_3k_fw.bin"
+        [ "$(shasum -a 256 inputs/stock/novatek_ts_csot_3k_fw.bin | cut -d' ' -f1)" = "$SHA_NVT" ]
+        base="https://raw.githubusercontent.com/mydanyi/armadaos-freedom/8d85484e0c7d1f3e34875b0ea405cb30c6095532/system_files/usr/lib/firmware"
+        curl -fL --retry 3 -o inputs/stock/bluetooth/qca/brhbtfw20.tlv        "$base/qca/brhbtfw20.tlv"
+        curl -fL --retry 3 -o inputs/stock/bluetooth/qca/brhperifw20.tlv      "$base/qca/brhperifw20.tlv"
+        curl -fL --retry 3 -o inputs/stock/bluetooth/qca/brhperinv20.bin      "$base/qca/brhperinv20.bin"
+        curl -fL --retry 3 -o inputs/stock/bluetooth/qca/tmel_peach_20.elf    "$base/qca/tmel_peach_20.elf"
+        curl -fL --retry 3 -o inputs/stock/bluetooth/qca/lenovo/tb322fc/brhbtnv20.bin "$base/qca/lenovo/tb322fc/brhbtnv20.bin"
+        curl -fL --retry 3 -o inputs/signing/avbtool.py \
+          "https://raw.githubusercontent.com/showdo/AOSP-Testkey-BootSigner/0afc0203d9e28b37499f895bf1d4cf4e2f9c661a/tools/avbtool.py"
+        curl -fL --retry 3 -o inputs/signing/testkey_rsa4096.pem \
+          "https://raw.githubusercontent.com/showdo/AOSP-Testkey-BootSigner/0afc0203d9e28b37499f895bf1d4cf4e2f9c661a/tools/pem/testkey_rsa4096.pem"
+        [ "$(shasum -a 256 inputs/signing/avbtool.py | cut -d' ' -f1)" = "$SHA_AVBTOOL" ]
+        [ "$(shasum -a 256 inputs/signing/testkey_rsa4096.pem | cut -d' ' -f1)" = "$SHA_TESTKEY" ]
+        .venv/bin/python inputs/signing/avbtool.py version
+
+        # ---- 现生成 parent vbmeta：testkey 签名、rollback_index 0、location 0，
+        #      chain 必须齐 boot:3 / recovery:1 / vbmeta_system:2（avb_guard.check_image 校验）
+        .venv/bin/python inputs/signing/avbtool.py extract_public_key \
+          --key inputs/signing/testkey_rsa4096.pem --output inputs/signing/testkey.pub.avb
+        .venv/bin/python inputs/signing/avbtool.py make_vbmeta_image \
+          --output inputs/signing/parent_vbmeta.img \
+          --algorithm SHA256_RSA4096 --key inputs/signing/testkey_rsa4096.pem --rollback_index 0 \
+          --chain_partition boot:3:inputs/signing/testkey.pub.avb \
+          --chain_partition recovery:1:inputs/signing/testkey.pub.avb \
+          --chain_partition vbmeta_system:2:inputs/signing/testkey.pub.avb
+        .venv/bin/python - <<'PY'
+        import os
+        p = "inputs/signing/parent_vbmeta.img"
+        n = os.path.getsize(p)
+        with open(p, "ab") as f:
+            f.write(b"\0" * (8192 - n))
+        print("parent_vbmeta padded:", n, "->", os.path.getsize(p))
+        PY
+        got="$(shasum -a 256 inputs/signing/parent_vbmeta.img | cut -d' ' -f1)"
+        echo "parent_vbmeta sha256: $got"
+        [ "$got" = "$SHA_VBMETA_SYNTH" ] || { echo "::error::合成 vbmeta SHA=$got != $SHA_VBMETA_SYNTH"; exit 1; }
+    - name: Download iPadOS 17.7.11 (21H461) IPSW and extract kernelcache + OS.dmg
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/ipsw" inputs/21H461
+        curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o "$RUNNER_TEMP/ipsw/21H461.ipsw" "$IPSW_URL"
+        ls -la "$RUNNER_TEMP/ipsw/21H461.ipsw"
+        .venv/bin/python - <<'PY'
+        import hashlib, os, plistlib, shutil, struct, sys, zipfile
+        from pathlib import Path
+
+        ipsw = Path(os.environ["RUNNER_TEMP"]) / "ipsw" / "21H461.ipsw"
+        out = Path("inputs/21H461"); out.mkdir(parents=True, exist_ok=True)
+        sys.path.insert(0, os.path.abspath("inputs/pydeps"))
+        import lzfse
+
+        def sha256(p):
+            h = hashlib.sha256()
+            with open(p, "rb") as f:
+                for b in iter(lambda: f.read(1 << 24), b""):
+                    h.update(b)
+            return h.hexdigest()
+
+        z = zipfile.ZipFile(ipsw)
+        names = set(z.namelist())
+        bm = plistlib.loads(z.read("BuildManifest.plist"))
+        cand = []
+        for ident in bm["BuildIdentities"]:
+            p = ident.get("Manifest", {}).get("KernelCache", {}).get("Info", {}).get("Path")
+            if p and p not in cand:
+                cand.append(p)
+        print("KernelCache candidates:", cand, flush=True)
+        kc_name = next(p for p in cand if p in names)
+
+        def der(data, at):
+            tag, ln = data[at], data[at + 1]; at += 2
+            if ln & 0x80:
+                c = ln & 0x7f; ln = int.from_bytes(data[at:at + c], "big"); at += c
+            return tag, at, ln
+
+        data = z.read(kc_name)
+        tag, start, length = der(data, 0)
+        assert tag == 0x30
+        at, items = start, []
+        while at < start + length:
+            _, body, size = der(data, at); items.append(data[body:body + size]); at = body + size
+        assert items[0] == b"IM4P", items[0][:8]
+        raw = lzfse.decompress(items[3])
+        if raw[:4] == b"\xca\xfe\xba\xbe":          # FAT -> arm64 slice
+            count = struct.unpack(">I", raw[4:8])[0]
+            slices = [struct.unpack(">5I", raw[8 + 20 * i:28 + 20 * i]) for i in range(count)]
+            arm64 = [s for s in slices if s[0] == 0x0100000C]
+            assert len(arm64) == 1, slices
+            _, _, off, size, _ = arm64[0]
+            raw = raw[off:off + size]
+        assert raw[:4] == b"\xcf\xfa\xed\xfe"
+        (out / "kernelcache.decompressed").write_bytes(raw)
+        print("kernelcache.decompressed:", len(raw), sha256(out / "kernelcache.decompressed"), flush=True)
+        assert sha256(out / "kernelcache.decompressed") == os.environ["SHA_KERNELCACHE"]
+
+        info = z.getinfo("044-76040-038.dmg")
+        print("OS dmg member:", info.file_size, "bytes (zip", info.compress_size, ")", flush=True)
+        dmg = Path(os.environ["RUNNER_TEMP"]) / "21H461" / "OS.dmg"
+        dmg.parent.mkdir(parents=True, exist_ok=True)
+        with z.open("044-76040-038.dmg") as src, open(dmg, "wb") as dst:
+            shutil.copyfileobj(src, dst, 1 << 24)
+        z.close()
+        ipsw.unlink()                                 # 6.8 GB，用完就删
+        d = sha256(dmg)
+        print("OS.dmg:", dmg.stat().st_size, d, flush=True)
+        assert d == os.environ["SHA_IPSW_DMG"]
+        PY
+        df -h /
+    - name: Decode OS.raw (Apple_APFS region) and pull iconservicesagent
+      run: |
+        set -euo pipefail
+        .venv/bin/python -B tools/legacy-workbench/extract_root_apfs.py \
+          --input "$RUNNER_TEMP/21H461/OS.dmg" \
+          --expected-sha256 "$SHA_IPSW_DMG" \
+          --output "$GITHUB_WORKSPACE/inputs/21H461/OS.raw" \
+          --pydeps "$GITHUB_WORKSPACE/inputs/pydeps"
+        got="$(shasum -a 256 inputs/21H461/OS.raw | cut -d' ' -f1)"
+        echo "OS.raw: $got"
+        [ "$got" = "$SHA_OS_RAW" ]
+        rm -f "$RUNNER_TEMP/21H461/OS.dmg"
+
+        MNT="$RUNNER_TEMP/os-mnt"; mkdir -p "$MNT"
+        hdiutil attach -readonly -nobrowse -owners off -imagekey diskimage-class=CRawDiskImage -mountpoint "$MNT" "$GITHUB_WORKSPACE/inputs/21H461/OS.raw"
+        ls -la "$MNT/System/Library/CoreServices/iconservicesagent"
+        cp "$MNT/System/Library/CoreServices/iconservicesagent" inputs/21H461/iconservicesagent
+        hdiutil detach "$MNT"
+        got="$(shasum -a 256 inputs/21H461/iconservicesagent | cut -d' ' -f1)"
+        echo "iconservicesagent: $got"
+        [ "$got" = "$SHA_AGENT" ]
+        df -h /
+    - name: Restore BaseCrypto / Mu / UniXNU sources cache (skip 9 min re-fetch)
+      id: srccache
+      uses: actions/cache@v4
+      with:
+        path: |
+          inputs/basecrypto
+          inputs/research
+        key: elden-src-inputs-basecrypto-v1_1_3-v1
+    - name: Fetch BaseCrypto v1.1.3 and pinned Mu / UniXNU firmware sources
+      if: steps.srccache.outputs.cache-hit != 'true'
+      run: |
+        set -euo pipefail
+        # 001054a212 树里还没有 tools/fetch_basecrypto.py 和 config/basecrypto.lock.json（11 月底才加的）。
+        # 这两个文件校验的 profiles/v91/firmware-build/plan.json 在 001054a212 与 main 完全相同
+        # (sha256 1acec9efcc…)，所以从 main 的 77701f0 取这俩文件来跑同一套 994 文件指纹校验。
+        if [ ! -f tools/fetch_basecrypto.py ]; then
+          curl -fsSL --retry 3 -o tools/fetch_basecrypto.py \
+            "https://raw.githubusercontent.com/lyynbnb/UniXNU_elden/77701f0b932452eb9ffd19a3efa0d1118e4cf1f0/tools/fetch_basecrypto.py"
+          curl -fsSL --retry 3 -o config/basecrypto.lock.json \
+            "https://raw.githubusercontent.com/lyynbnb/UniXNU_elden/77701f0b932452eb9ffd19a3efa0d1118e4cf1f0/config/basecrypto.lock.json"
+        fi
+        .venv/bin/python -B tools/fetch_basecrypto.py --output "$GITHUB_WORKSPACE/inputs/basecrypto"
+        .venv/bin/python -B tools/fetch_clean_firmware_sources.py --output "$GITHUB_WORKSPACE/inputs/research"
+        rm -rf "${TMPDIR:-/tmp}/unixnu-elden-downloads" || true
+        df -h /
+    - name: Save BaseCrypto / Mu / UniXNU sources cache immediately
+      if: steps.srccache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          inputs/basecrypto
+          inputs/research
+        key: elden-src-inputs-basecrypto-v1_1_3-v1
+    - name: Write build inputs.json
+      env:
+        VARIANT: gui
+      run: |
+        set -euo pipefail
+        .venv/bin/python - <<'PY'
+        import json, os
+        ws = os.environ["GITHUB_WORKSPACE"]
+        cfg = {
+            "llvm": os.environ["LLVM_BIN"],
+            "original_agent": f"{ws}/inputs/21H461/iconservicesagent",
+            "original_kernelcache": f"{ws}/inputs/21H461/kernelcache.decompressed",
+            "os_image": f"{ws}/inputs/21H461/OS.raw",
+            "nvt_firmware": f"{ws}/inputs/stock/novatek_ts_csot_3k_fw.bin",
+            "mu_repository": f"{ws}/inputs/research/mu_wide_platforms",
+            "unixnu_repository": f"{ws}/inputs/research/UniXNU",
+            "crypto": f"{ws}/inputs/basecrypto",
+            "stock_boot": f"{ws}/inputs/signing/stock_boot.img",
+            "parent_vbmeta": f"{ws}/inputs/signing/parent_vbmeta.img",
+            "avbtool": f"{ws}/inputs/signing/avbtool.py",
+            "signing_key": f"{ws}/inputs/signing/testkey_rsa4096.pem",
+        }
+        if os.environ.get("VARIANT") == "bluetooth":
+            cfg["wcn_firmware"] = f"{ws}/inputs/stock/bluetooth"
+        with open(f"{ws}/inputs/inputs.json", "w") as f:
+            json.dump(cfg, f, indent=2)
+        print(json.dumps(cfg, indent=2))
+        PY
+    - name: Build GUI + UFS-wait-trial kernel baseline via tools/build_clean.py
+      env:
+        VARIANT: gui
+        JOBS: '3'
+      run: |
+        set -euo pipefail
+        OUT="$GITHUB_WORKSPACE/out/clean-gui-gpu"
+        .venv/bin/python -B tools/build_clean.py \
+          --variant "$VARIANT" \
+          --ufs-wait-trial \
+          --inputs "$GITHUB_WORKSPACE/inputs/inputs.json" \
+          --output "$OUT" \
+          --target kernel \
+          --jobs "$JOBS"
+        df -h /
+    - name: Verify baseline GUI kernel outputs
+      run: |
+        set -euo pipefail
+        OUT="out/clean-gui-gpu"
+        test -f "$OUT/build-state.json"
+        test -f "$OUT/ufs-wait-trial/result.json"
+        test -f "$OUT/ufs-wait-trial/kernel.macho"
+        test -f "$OUT/native/capture.json"
+        test -d "$OUT/source/xnu"
+        .venv/bin/python - "$OUT" <<'PY' >> "$GITHUB_STEP_SUMMARY"
+        import json, sys
+        out = sys.argv[1]
+        s = json.load(open(f"{out}/build-state.json"))
+        u = json.load(open(f"{out}/ufs-wait-trial/result.json"))
+        print("## GPU baseline (GUI + UFS-wait-trial) ready")
+        print(f"- build-state complete: `{s.get('complete')}`")
+        print(f"- profile: `{u.get('profile')}`")
+        print(f"- kernel_sha256: `{u.get('kernel_sha256')}`")
+        print(f"- parent: `{u.get('parent_kernel_sha256')}`")
+        PY
+    - name: Upload prebuilt GUI+UFS-wait-trial baseline
+      uses: actions/upload-artifact@v4
+      with:
+        name: elden-gpu-gui-baseline-v1
+        path: |
+          out/clean-gui-gpu/build-state.json
+          out/clean-gui-gpu/native
+          out/clean-gui-gpu/source/xnu
+          out/clean-gui-gpu/ufs-wait-trial
+        if-no-files-found: error
+        retention-days: 30
+        compression-level: 1
+    - name: Upload original kernelcache for GPU link
+      uses: actions/upload-artifact@v4
+      with:
+        name: elden-gpu-original-kernelcache-v1
+        path: inputs/21H461/kernelcache.decompressed
+        if-no-files-found: error
+        retention-days: 30
+        compression-level: 1
+    - name: Upload baseline logs on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: elden-gpu-gui-baseline-logs-run${{ github.run_number }}
+        path: out/clean-gui-gpu/logs/
+        if-no-files-found: ignore
+        retention-days: 7
+  gpu-host:
+    runs-on: macos-26-intel
+    timeout-minutes: 180
+    steps:
+    - name: Check out GPU build branch
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: 'false'
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Restore cached prepared GPU tree and shader prefix
+      id: hostcache
+      uses: actions/cache@v4
+      with:
+        path: |
+          host/prepared
+          host/shader-prefix
+        key: gpu-host-v1-${{ hashFiles('config/gpu-build.lock.json', 'config/gpu-firmware.lock.json', 'tools/prepare_gpu_complete.py', 'tools/prepare_gpu_tree.py', 'tools/prepare_gpu_dependencies.py', 'tools/setup_gpu_host.py', 'drivers/EldenGpu/Phase15LaunchSource.py') }}
+    - name: Clone GPU reference repos, export prepared tree, build shader tools
+      if: steps.hostcache.outputs.cache-hit != 'true'
+      run: |
+        set -euo pipefail
+        mkdir -p host
+        python3 - <<'PY'
+        import json, subprocess, pathlib, time
+        root = pathlib.Path('.')
+        lock = json.loads((root/'config/gpu-build.lock.json').read_text())
+        fw = json.loads((root/'config/gpu-firmware.lock.json').read_text())
+        refs = []
+        for key, v in lock['sources'].items():
+            refs.append((v['directory'], v['url'], v['commit'], key == 'linux-firmware'))
+        refs.append((fw['directory'], fw['repository'], fw['commit'], True))
+        zp = fw['zap_parser']
+        refs.append((zp['directory'], zp['repository'], zp['commit'], False))
+        bs = fw['board_zap_reservation']['source']
+        repo, commit = bs.rsplit('@', 1)
+        refs.append(('tb322fc-linux-kernel', 'https://github.com/' + repo + '.git', commit, False))
+        seen = set()
+        for directory, url, commit, blobless in refs:
+            if directory in seen:
+                continue
+            seen.add(directory)
+            dest = pathlib.Path('refs') / directory
+            if (dest/'.git').is_dir():
+                print('have', directory, flush=True)
+                continue
+            dest.mkdir(parents=True, exist_ok=True)
+            subprocess.run(['git','init','-q'], cwd=dest, check=True)
+            subprocess.run(['git','remote','add','origin',url], cwd=dest, check=True)
+            cmd = ['git','-c','http.version=HTTP/1.1','fetch','--depth=1']
+            if blobless:
+                cmd.append('--filter=blob:none')
+            cmd += ['origin', commit]
+            print('fetch', directory, commit[:12], 'blobless' if blobless else 'full', flush=True)
+            for attempt in range(3):
+                r = subprocess.run(cmd, cwd=dest, capture_output=True, text=True)
+                if r.returncode == 0:
+                    break
+                print('retry', directory, attempt, r.stderr[-500:], flush=True)
+                time.sleep(5)
+            else:
+                raise SystemExit(f'fetch failed for {directory}: {r.stderr[-1000:]}')
+            print('ok', directory, flush=True)
+        PY
+        python3 tools/prepare_gpu_complete.py --references refs --linux refs/tb322fc-linux-kernel --output host/prepared
+        python3 tools/setup_gpu_host.py --output host/shader-prefix --jobs 4
+        rm -rf host/shader-prefix/build host/shader-prefix/shaderc-2026.4 host/shader-prefix/shaderc.tar.gz host/shader-prefix/logs
+        du -sh host/prepared host/shader-prefix
+    - name: Save prepared tree and shader tools cache
+      if: steps.hostcache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          host/prepared
+          host/shader-prefix
+        key: gpu-host-v1-${{ hashFiles('config/gpu-build.lock.json', 'config/gpu-firmware.lock.json', 'tools/prepare_gpu_complete.py', 'tools/prepare_gpu_tree.py', 'tools/prepare_gpu_dependencies.py', 'tools/setup_gpu_host.py', 'drivers/EldenGpu/Phase15LaunchSource.py') }}
+    - name: Upload prepared GPU inputs and shader prefix
+      uses: actions/upload-artifact@v4
+      with:
+        name: elden-gpu-host-ready-v1
+        path: |
+          host/prepared
+          host/shader-prefix
+        if-no-files-found: error
+        retention-days: 30
+        compression-level: 1
+    - name: Upload host logs on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: elden-gpu-host-logs-run${{ github.run_number }}
+        path: |
+          host/shader-prefix/logs/
+          host/prepared/tree/build/dependency-logs/
+        if-no-files-found: ignore
+        retention-days: 7
+  gpu-build:
+    runs-on: macos-26-intel
+    timeout-minutes: 300
+    needs:
+    - baseline-gui
+    - gpu-host
+    steps:
+    - name: Check out GPU build branch
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: 'false'
+    - name: Add clean fixed baseline worktree at a13e5087
+      run: |
+        set -euo pipefail
+        git fetch --depth=1 origin a13e5087a8651b3185a0855eacf94923a21e97eb
+        git worktree add --detach /tmp/baseline FETCH_HEAD
+        test "$(git -C /tmp/baseline rev-parse HEAD)" = "a13e5087a8651b3185a0855eacf94923a21e97eb"
+        test -z "$(git -C /tmp/baseline status --porcelain --untracked-files=no)"
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Pick Xcode by clang version (want 1700.6.4.2 + iPhoneOS SDK 26.2)
+      run: |
+        set -euo pipefail
+        echo "=== disk before ==="; df -h /
+        shopt -s nullglob
+        PICK=""; WHY=""
+        for app in /Applications/Xcode*.app; do
+          # Xcode_26.2.0.app / Xcode.app 等是软链接（指向 Xcode_26.2.app 这种真身），必须跳过：
+          # 否则会选中软链接、随后把真身 rm 掉 -> xcode-select: invalid developer directory
+          if [ -L "$app" ]; then continue; fi
+          sd="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
+          cv="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos clang --version 2>/dev/null | head -1 || true)"
+          echo "$app  ->  iPhoneOS SDK ${sd:-?}  |  ${cv:-?}"
+          if [ -z "$PICK" ] && [ "$sd" = "26.2" ] && printf '%s' "$cv" | grep -q '1700\.6\.4\.2'; then
+            PICK="$app"; WHY="SDK 26.2 + clang-1700.6.4.2（与作者 icon-build.json 一致）"
+          fi
+        done
+        if [ -z "$PICK" ]; then
+          for app in /Applications/Xcode*.app; do
+            if [ -L "$app" ]; then continue; fi
+            sd="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
+            if [ "$sd" = "26.2" ]; then PICK="$app"; WHY="fallback: 最新的 SDK 26.2 Xcode（clang 与作者不同，字节哈希门禁可能还会挂）"; fi
+          done
+        fi
+        if [ -z "$PICK" ]; then
+          # 镜像里没留 26.2 时退回 iPhoneOS SDK 最新的那个 Xcode（非作者验证过的工具链，仅警告）
+          echo "::warning::runner 镜像里没有带 iPhoneOS SDK 26.2 的 Xcode，退回最新版 Xcode"
+          BEST=""
+          for app in /Applications/Xcode*.app; do
+            if [ -L "$app" ]; then continue; fi
+            sd="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
+            [ -n "$sd" ] || continue
+            if [ -z "$BEST" ] || [ "$(printf '%s\n%s\n' "$BEST" "$sd" | sort -V | tail -1)" = "$sd" ]; then BEST="$sd"; PICK="$app"; WHY="fallback: 最新 SDK $sd"; fi
+          done
+        fi
+        if [ -z "$PICK" ]; then
+          echo "::error::runner 镜像里找不到任何带 iPhoneOS SDK 的 Xcode（见上面列表）"; exit 1
+        fi
+        echo "picked: $PICK  —— $WHY"
+        if ! printf '%s' "$WHY" | grep -q '1700.6.4.2'; then echo "::warning::所选 Xcode 的 clang 不是作者的 1700.6.4.2：$WHY"; fi
+        # 不再删其他 Xcode / 模拟器 runtime：run #7 的日志显示磁盘本来就有 132 GiB 空闲（325Gi/132Gi Avail），
+        # 够 IPSW 6.8G + OS.dmg 5.1G + OS.raw 6.1G 用；而 `sudo rm -rf .../CoreSimulator/Volumes/*`
+        # 在只读挂载的 iOS 26.2.simruntime 上刷出海量 "Read-only file system" 错误把日志撑爆，并卡了 40+ 分钟没完
+        # （run #4 同一步也要 6m19s）。这里只做 xcode-select 切换，直接省掉这几分钟/避免卡死。
+        sudo xcode-select --switch "$PICK/Contents/Developer"
+        # profiles/v91/native-build/plan.json 里 568/608 个编译命令写死了
+        #   -isysroot /Applications/Xcode.app/.../iPhoneOS26.2.sdk（模板 31 还有 -I 同路径）
+        # runner 的 /Applications/Xcode.app 默认是 Xcode 16.4（SDK 18.5），必须改指向选中的 Xcode。
+        if [ "$PICK" != "/Applications/Xcode.app" ]; then
+          sudo rm -rf /Applications/Xcode.app
+          sudo ln -s "$PICK" /Applications/Xcode.app
+          echo "/Applications/Xcode.app -> $PICK"
+        fi
+        if [ ! -d /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.2.sdk ]; then
+          echo "::error::/Applications/Xcode.app 下没有 iPhoneOS26.2.sdk，native 阶段的 -isysroot 会找不到"; exit 1
+        fi
+        echo "DEVELOPER_DIR=$PICK/Contents/Developer" >> "$GITHUB_ENV"
+        xcodebuild -version
+        xcrun --sdk iphoneos clang --version | head -2
+        echo "=== disk after ==="; df -h /
+    - name: Restore Homebrew llvm@20 / lld@20 cache (skip 25 min source build on re-runs)
+      id: brewcache
+      uses: actions/cache@v4
+      with:
+        path: |
+          /opt/homebrew/Cellar/lld@20
+          /opt/homebrew/Cellar/llvm@20
+          /opt/homebrew/opt/lld@20
+          /opt/homebrew/opt/llvm@20
+          /usr/local/Cellar/lld@20
+          /usr/local/Cellar/llvm@20
+          /usr/local/opt/lld@20
+          /usr/local/opt/llvm@20
+        key: brew-llvm20-lld20-macos-26-intel-v2
+    - name: Assemble LLVM 20 toolchain dir (clang + llvm-objcopy + llvm-lib + llvm-rc + lld-link)
+      run: |
+        set -euo pipefail
+        xcodebuild -version
+        sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+        echo "iPhoneOS SDK: $sdk"
+        if [ "$sdk" != "26.2" ]; then echo "::warning::iPhoneOS SDK 是 $sdk，作者验证过的工具链是 26.2（继续构建，结果可能不同）"; fi
+
+        LLVM="$(brew --prefix llvm@20 2>/dev/null || true)"
+        [ -x "$LLVM/bin/clang" ] || brew install llvm@20
+        LLVM="$(brew --prefix llvm@20)"
+        LLD="$(brew --prefix lld@20 2>/dev/null || true)"
+        [ -x "$LLD/bin/lld-link" ] || brew install lld@20
+        LLD="$(brew --prefix lld@20)"
+
+        TOOLS="$GITHUB_WORKSPACE/inputs/llvm-bin"
+        mkdir -p "$TOOLS"
+        for t in clang llvm-objcopy llvm-lib llvm-rc; do
+          src="$LLVM/bin/$t"
+          [ -x "$src" ] || src="$LLVM/bin/$t-20"
+          [ -x "$src" ] || { echo "::error::llvm@20 里找不到 $t"; ls "$LLVM/bin" | head -50; exit 1; }
+          ln -sfn "$src" "$TOOLS/$t"
+        done
+        for t in llvm-ar llvm-nm llvm-objdump; do
+          src="$LLVM/bin/$t"; [ -x "$src" ] || src="$LLVM/bin/$t-20"
+          [ -x "$src" ] && ln -sfn "$src" "$TOOLS/$t" || true
+        done
+        ln -sfn "$LLD/bin/lld-link" "$TOOLS/lld-link"
+        for t in clang llvm-objcopy llvm-lib llvm-rc lld-link; do test -x "$TOOLS/$t"; done
+        ls -la "$TOOLS"
+        "$TOOLS/clang" --version | head -1
+        echo "LLVM_BIN=$TOOLS" >> "$GITHUB_ENV"
+    - name: Save Homebrew llvm/lld cache immediately (even if later build steps fail)
+      if: steps.brewcache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          /opt/homebrew/Cellar/lld@20
+          /opt/homebrew/Cellar/llvm@20
+          /opt/homebrew/opt/lld@20
+          /opt/homebrew/opt/llvm@20
+          /usr/local/Cellar/lld@20
+          /usr/local/Cellar/llvm@20
+          /usr/local/opt/lld@20
+          /usr/local/opt/llvm@20
+        key: brew-llvm20-lld20-macos-26-intel-v2
+    - name: Install Bison 3.8 for Turnip
+      run: |
+        set -euo pipefail
+        BISON="$(brew --prefix bison 2>/dev/null || true)/bin/bison"
+        if [ ! -x "$BISON" ]; then brew install bison; BISON="$(brew --prefix bison)/bin/bison"; fi
+        "$BISON" --version | head -1
+        echo "BISON=$BISON" >> "$GITHUB_ENV"
+    - name: Create Python 3.12 venv and install build dependencies
+      run: |
+        set -euo pipefail
+        python3 -m venv .venv
+        .venv/bin/python -m pip install -q --upgrade pip
+        .venv/bin/python -m pip install -q -r requirements-build.txt
+        .venv/bin/python -m pip install -q --target "$PWD/inputs/pydeps" lzfse
+        .venv/bin/python -c "import Crypto, sys; sys.path.insert(0,'inputs/pydeps'); import lzfse; print('deps ok')"
+    - name: Install Rust 1.98.0 (iOS target) and expose LLVM 20 llvm-as
+      run: |
+        set -euo pipefail
+        # build-adreno-metal-bridge.py requires cargo +1.98.0 and a PATH-visible llvm-as.
+        # Its three AIR fixtures assemble cleanly with upstream LLVM 20.1.8 (tested locally),
+        # so reuse the Homebrew llvm@20 already cached by the clean build (no LLVM 21 source build).
+        LLVM20="$(brew --prefix llvm@20)"
+        LLVM_AS="$LLVM20/bin/llvm-as"
+        [ -x "$LLVM_AS" ] || LLVM_AS="$LLVM20/bin/llvm-as-20"
+        [ -x "$LLVM_AS" ] || { echo "::error::llvm-as not found in $LLVM20"; ls -la "$LLVM20/bin" | grep llvm-as || true; exit 1; }
+        "$LLVM_AS" --version || true
+        ln -sfn "$LLVM_AS" "$GITHUB_WORKSPACE/inputs/llvm-bin/llvm-as"
+        ln -sfn "$LLVM_AS" "$GITHUB_WORKSPACE/inputs/llvm-bin/llvm-as-20"
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+        sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain 1.98.0
+        . "$HOME/.cargo/env"
+        rustup target add aarch64-apple-ios --toolchain 1.98.0
+        cargo +1.98.0 --version
+        rustc +1.98.0 --version
+        echo "LLVM_AS=$LLVM_AS" >> "$GITHUB_ENV"
+    - name: Download baseline artifact
+      uses: actions/download-artifact@v4
+      with:
+        name: elden-gpu-gui-baseline-v1
+        path: out/clean-gui-gpu
+    - name: Download GPU host-ready artifact
+      uses: actions/download-artifact@v4
+      with:
+        name: elden-gpu-host-ready-v1
+        path: host
+    - name: Download original kernelcache artifact
+      uses: actions/download-artifact@v4
+      with:
+        name: elden-gpu-original-kernelcache-v1
+        path: inputs/21H461
+    - name: Stage stock boot and v7 boot image from Release stock-inputs
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        mkdir -p inputs/signing inputs/boot-v7
+        rm -rf "$RUNNER_TEMP/stock-in"; mkdir -p "$RUNNER_TEMP/stock-in"
+        gh release download stock-inputs --repo "$GITHUB_REPOSITORY" --pattern boot_1510.img --dir "$RUNNER_TEMP/stock-in" --clobber
+        cp "$RUNNER_TEMP/stock-in/boot_1510.img" inputs/signing/stock_boot.img
+        got="$(shasum -a 256 inputs/signing/stock_boot.img | cut -d' ' -f1)"
+        [ "$got" = "$SHA_STOCK_BOOT" ] || { echo "stock boot hash mismatch: $got"; exit 1; }
+        rm -rf "$RUNNER_TEMP/stock-v7"; mkdir -p "$RUNNER_TEMP/stock-v7"
+        gh release download stock-inputs --repo "$GITHUB_REPOSITORY" --pattern boot-touch7-signed.img --dir "$RUNNER_TEMP/stock-v7" --clobber
+        cp "$RUNNER_TEMP/stock-v7/boot-touch7-signed.img" inputs/boot-v7/boot-touch7-signed.img
+        ls -la inputs/signing/stock_boot.img inputs/boot-v7/boot-touch7-signed.img
+    - name: Fetch touch firmware, WCN firmware, avbtool and AOSP testkey
+      run: |
+        set -euo pipefail
+        mkdir -p inputs/stock/bluetooth/qca/lenovo/tb322fc inputs/signing
+        curl -fL --retry 3 --retry-delay 3 -o inputs/stock/novatek_ts_csot_3k_fw.bin \
+          "https://raw.githubusercontent.com/polygraphene/android_device_lenovo_TB322FC/c9c6a9f1287e5b416c3480c5fe06b23dc54c9ab8/recovery/root/vendor/firmware/novatek_ts_csot_3k_fw.bin"
+        [ "$(shasum -a 256 inputs/stock/novatek_ts_csot_3k_fw.bin | cut -d' ' -f1)" = "$SHA_NVT" ]
+        base="https://raw.githubusercontent.com/mydanyi/armadaos-freedom/8d85484e0c7d1f3e34875b0ea405cb30c6095532/system_files/usr/lib/firmware"
+        curl -fL --retry 3 -o inputs/stock/bluetooth/qca/brhbtfw20.tlv        "$base/qca/brhbtfw20.tlv"
+        curl -fL --retry 3 -o inputs/stock/bluetooth/qca/brhperifw20.tlv      "$base/qca/brhperifw20.tlv"
+        curl -fL --retry 3 -o inputs/stock/bluetooth/qca/brhperinv20.bin      "$base/qca/brhperinv20.bin"
+        curl -fL --retry 3 -o inputs/stock/bluetooth/qca/tmel_peach_20.elf    "$base/qca/tmel_peach_20.elf"
+        curl -fL --retry 3 -o inputs/stock/bluetooth/qca/lenovo/tb322fc/brhbtnv20.bin "$base/qca/lenovo/tb322fc/brhbtnv20.bin"
+        curl -fL --retry 3 -o inputs/signing/avbtool.py \
+          "https://raw.githubusercontent.com/showdo/AOSP-Testkey-BootSigner/0afc0203d9e28b37499f895bf1d4cf4e2f9c661a/tools/avbtool.py"
+        curl -fL --retry 3 -o inputs/signing/testkey_rsa4096.pem \
+          "https://raw.githubusercontent.com/showdo/AOSP-Testkey-BootSigner/0afc0203d9e28b37499f895bf1d4cf4e2f9c661a/tools/pem/testkey_rsa4096.pem"
+        [ "$(shasum -a 256 inputs/signing/avbtool.py | cut -d' ' -f1)" = "$SHA_AVBTOOL" ]
+        [ "$(shasum -a 256 inputs/signing/testkey_rsa4096.pem | cut -d' ' -f1)" = "$SHA_TESTKEY" ]
+        .venv/bin/python inputs/signing/avbtool.py version
+
+        # ---- 现生成 parent vbmeta：testkey 签名、rollback_index 0、location 0，
+        #      chain 必须齐 boot:3 / recovery:1 / vbmeta_system:2（avb_guard.check_image 校验）
+        .venv/bin/python inputs/signing/avbtool.py extract_public_key \
+          --key inputs/signing/testkey_rsa4096.pem --output inputs/signing/testkey.pub.avb
+        .venv/bin/python inputs/signing/avbtool.py make_vbmeta_image \
+          --output inputs/signing/parent_vbmeta.img \
+          --algorithm SHA256_RSA4096 --key inputs/signing/testkey_rsa4096.pem --rollback_index 0 \
+          --chain_partition boot:3:inputs/signing/testkey.pub.avb \
+          --chain_partition recovery:1:inputs/signing/testkey.pub.avb \
+          --chain_partition vbmeta_system:2:inputs/signing/testkey.pub.avb
+        .venv/bin/python - <<'PY'
+        import os
+        p = "inputs/signing/parent_vbmeta.img"
+        n = os.path.getsize(p)
+        with open(p, "ab") as f:
+            f.write(b"\0" * (8192 - n))
+        print("parent_vbmeta padded:", n, "->", os.path.getsize(p))
+        PY
+        got="$(shasum -a 256 inputs/signing/parent_vbmeta.img | cut -d' ' -f1)"
+        echo "parent_vbmeta sha256: $got"
+        [ "$got" = "$SHA_VBMETA_SYNTH" ] || { echo "::error::合成 vbmeta SHA=$got != $SHA_VBMETA_SYNTH"; exit 1; }
+    - name: Write GPU build inputs.json
+      run: |
+        set -euo pipefail
+        .venv/bin/python - <<'PY'
+        import json, os
+        ws = os.environ["GITHUB_WORKSPACE"]
+        cfg = {
+          "llvm": os.environ["LLVM_BIN"],
+          "original_kernelcache": f"{ws}/inputs/21H461/kernelcache.decompressed",
+          "stock_boot": f"{ws}/inputs/signing/stock_boot.img",
+          "avbtool": f"{ws}/inputs/signing/avbtool.py",
+          "signing_key": f"{ws}/inputs/signing/testkey_rsa4096.pem",
+        }
+        open(f"{ws}/inputs/inputs.json", "w").write(json.dumps(cfg, indent=2)+"\n")
+        print(json.dumps(cfg, indent=2))
+        PY
+    - name: Build GPU kernel + userspace chain (public AdrenoMetal a4aa33)
+      run: |
+        set -euo pipefail
+        .venv/bin/python -B tools/build_gpu_complete.py \
+          --prepared host/prepared \
+          --baseline-source /tmp/baseline \
+          --base-build out/clean-gui-gpu \
+          --inputs inputs/inputs.json \
+          --shader-prefix host/shader-prefix \
+          --bison "$BISON" \
+          --output out/gpu
+    - name: Package GPU GUI boot image
+      run: |
+        set -euo pipefail
+        .venv/bin/python -B tools/package_gpu_gui_boot.py \
+          --boot-image inputs/boot-v7/boot-touch7-signed.img \
+          --gpu out/gpu \
+          --inputs inputs/inputs.json \
+          --output out/final
+        .venv/bin/python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+        import json
+        r = json.load(open('out/final/result.json'))
+        print('## GPU GUI boot packaged')
+        for k in ('image_sha256','image_bytes','compressed_bytes','entry_kernel_sha256','adt_window','menu'):
+            print(f'- {k}: `{r.get(k)}`')
+        print(f"- gpuaddon bytes: `{r['gpuaddon']['bytes']}`")
+        PY
+    - name: Upload GPU GUI boot artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: elden-gpu-gui-boot-run${{ github.run_number }}
+        path: |
+          out/final/boot-signed-gpu-gui.img
+          out/final/result.json
+          out/gpu/result.json
+          out/gpu/gpu-abi.json
+          out/gpu/metal/result.json
+        if-no-files-found: error
+        retention-days: 30
+        compression-level: 1
+    - name: Upload GPU build logs on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: elden-gpu-build-logs-run${{ github.run_number }}
+        path: |
+          out/gpu/logs/
+          out/gpu/tree/build/dependency-logs/
+          out/gpu/tree/build/mesa-tu-ios/meson-logs/
+          out/gpu/core/*.log
+          out/gpu/runtime/*.log
+          out/gpu/metal/*.log
+          out/final/avb.log
+        if-no-files-found: ignore
+        retention-days: 7
