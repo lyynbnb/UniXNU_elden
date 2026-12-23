@@ -49,7 +49,7 @@ on:
         description: "runner 标签：macos-15 = macOS 15.8.3 arm64；macos-15-intel = macOS 15.8.3 x86_64；macos-26-intel = macOS 26.7.3 x86_64"
         type: choice
         options: [macos-15, macos-15-intel, macos-26-intel]
-        default: macos-15
+        default: macos-15-intel
 
 permissions:
   contents: read
@@ -159,6 +159,17 @@ jobs:
           # 在只读挂载的 iOS 26.2.simruntime 上刷出海量 "Read-only file system" 错误把日志撑爆，并卡了 40+ 分钟没完
           # （run #4 同一步也要 6m19s）。这里只做 xcode-select 切换，直接省掉这几分钟/避免卡死。
           sudo xcode-select --switch "$PICK/Contents/Developer"
+          # profiles/v91/native-build/plan.json 里 568/608 个编译命令写死了
+          #   -isysroot /Applications/Xcode.app/.../iPhoneOS26.2.sdk（模板 31 还有 -I 同路径）
+          # runner 的 /Applications/Xcode.app 默认是 Xcode 16.4（SDK 18.5），必须改指向选中的 Xcode。
+          if [ "$PICK" != "/Applications/Xcode.app" ]; then
+            sudo rm -rf /Applications/Xcode.app
+            sudo ln -s "$PICK" /Applications/Xcode.app
+            echo "/Applications/Xcode.app -> $PICK"
+          fi
+          if [ ! -d /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.2.sdk ]; then
+            echo "::error::/Applications/Xcode.app 下没有 iPhoneOS26.2.sdk，native 阶段的 -isysroot 会找不到"; exit 1
+          fi
           echo "DEVELOPER_DIR=$PICK/Contents/Developer" >> "$GITHUB_ENV"
           xcodebuild -version
           xcrun --sdk iphoneos clang --version | head -2
