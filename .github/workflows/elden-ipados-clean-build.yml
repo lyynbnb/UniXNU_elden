@@ -1,7 +1,7 @@
 # ============================================================================
 # Lenovo Legion Y700 Gen 4 (TB322FC / SM8750P) — iPadOS 17.7.11 (21H461) boot
 # 用 zenkernelsam/UniXNU_elden 的 tools/build_clean.py 在 GitHub macOS runner
-# 上从零构建（macos-26 arm64 + Xcode 26.3/26.2 + iOS SDK 26.2 + Homebrew LLVM 20）。
+# 上从零构建（macos-26-intel x64 + Xcode 26.3 + iOS SDK 26.2 + Homebrew LLVM 20）。
 #
 # 用法（在你自己的 fork 里）：
 #   1. Fork zenkernelsam/UniXNU_elden 到你自己的 GitHub 账号（公开仓库，Actions 免费）。
@@ -73,7 +73,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 360
     steps:
       # 2026-11-14 的 001054a212 是上游最后一次“从干净源输入重建 GUI/蓝牙 boot 全部通过”的提交
@@ -167,6 +167,7 @@ jobs:
       # run#4 里这一步花了 25 分钟：镜像自带 llvm@20，但没带 lld@20，intel 上 brew 没 bottle 只能源码编（arm64 有 bottle，应该很快）。
       # 把 Cellar 缓存下来，后续重跑几秒恢复（第一次仍要编 25 分钟，跑完 post 阶段自动存缓存）。
       - name: Restore Homebrew llvm@20 / lld@20 cache (skip 25 min source build on re-runs)
+        id: brewcache
         uses: actions/cache@v4
         with:
           path: |
@@ -212,6 +213,24 @@ jobs:
           ls -la "$TOOLS"
           "$TOOLS/clang" --version | head -1
           echo "LLVM_BIN=$TOOLS" >> "$GITHUB_ENV"
+
+      # 刚装完就立刻存缓存：actions/cache 默认只在 job 成功后才在 post 阶段保存，
+      # 前几轮都挂在 build_clean 的字节哈希门上，等不到 post 就把 25 分钟的 lld@20 编译白扔了。
+      # 用 actions/cache/save 立即保存，后面的步骤挂成什么样缓存也还在，下一轮直接命中。
+      - name: Save Homebrew llvm/lld cache immediately (even if later build steps fail)
+        if: steps.brewcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /opt/homebrew/Cellar/lld@20
+            /opt/homebrew/Cellar/llvm@20
+            /opt/homebrew/opt/lld@20
+            /opt/homebrew/opt/llvm@20
+            /usr/local/Cellar/lld@20
+            /usr/local/Cellar/llvm@20
+            /usr/local/opt/lld@20
+            /usr/local/opt/llvm@20
+          key: brew-llvm20-lld20-${{ runner.arch }}-v1
 
       - name: Create Python 3.12 venv and install build dependencies
         run: |
@@ -407,7 +426,18 @@ jobs:
           [ "$got" = "$SHA_AGENT" ]
           df -h /
 
+      # BaseCrypto v1.1.3 + Mu / UniXNU 固定版本源码要花 9 分钟；版本写死不随构建变化，也缓存。
+      - name: Restore BaseCrypto / Mu / UniXNU sources cache (skip 9 min re-fetch)
+        id: srccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            inputs/basecrypto
+            inputs/research
+          key: elden-src-inputs-basecrypto-v1_1_3-v1
+
       - name: Fetch BaseCrypto v1.1.3 and pinned Mu / UniXNU firmware sources
+        if: steps.srccache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           # 001054a212 树里还没有 tools/fetch_basecrypto.py 和 config/basecrypto.lock.json（11 月底才加的）。
@@ -423,6 +453,15 @@ jobs:
           .venv/bin/python -B tools/fetch_clean_firmware_sources.py --output "$GITHUB_WORKSPACE/inputs/research"
           rm -rf "${TMPDIR:-/tmp}/unixnu-elden-downloads" || true
           df -h /
+
+      - name: Save BaseCrypto / Mu / UniXNU sources cache immediately
+        if: steps.srccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            inputs/basecrypto
+            inputs/research
+          key: elden-src-inputs-basecrypto-v1_1_3-v1
 
       - name: Write build inputs.json
         env:
