@@ -1,0 +1,52 @@
+name: "icon-probe-arm64: same frozen v91 dylib on macos-15 (arm64)"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out pinned clean-build tree 001054a212
+        uses: actions/checkout@v4
+        with:
+          ref: 001054a21219a7624796dd8bd2e5607069858956
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Host and toolchain info
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -a
+          uname -m
+          sudo xcode-select --switch /Applications/Xcode_26.3.app
+          xcodebuild -version
+          xcrun --sdk iphoneos clang --version
+          echo "SDK=$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "brew prefix=$(brew --prefix)"
+      - name: Build frozen v91 icon dylib (author command)
+        run: |
+          set -euo pipefail
+          python3 -B tools/build_icon_v91.py --output out/icon
+          cat out/icon/result.json
+          shasum -a 256 out/icon/EldenIconCpuMode.dylib | tee sha.txt
+      - name: Check whether brew bottles exist for llvm@20 / lld@20 (dry run)
+        run: |
+          brew info llvm@20 2>&1 | head -15 || true
+          brew info lld@20 2>&1 | head -15 || true
+      - name: Upload probe artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: icon-probe-arm64-dylib
+          path: |
+            out/icon
+            sha.txt
+          if-no-files-found: warn
