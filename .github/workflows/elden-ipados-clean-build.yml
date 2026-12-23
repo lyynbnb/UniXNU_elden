@@ -103,22 +103,36 @@ jobs:
           git log -1 --format='HEAD = %H  %ad  %s' --date=iso
           python3 -B tools/reconstruct_v91.py --verify-only
 
-      # 在 runner 镜像自带的 Xcode 里挑出带 iPhoneOS SDK 26.2 的那个，统计并删除其余
-      # Xcode 和模拟器 runtime，腾出空间给 6.8 GB IPSW / 5.1 GB OS.dmg / 6.1 GB OS.raw。
-      - name: Pick Xcode with iPhoneOS SDK 26.2 and free disk space
+      # 在 runner 镜像自带的 Xcode 里按 clang 版本挑工具链：
+      # 作者 profiles/v91/validation/icon-build.json 记录的是 Apple clang 1700.6.4.2 + SDK 26.2；
+      # run#4 选的是 Xcode_26.2.app(17C52, clang 1700.6.3.2)，编出的 EldenIconCpuMode.dylib 哈希
+      # 360237d9… != 冻结值 f748e9cf…，prepare_icon_agent_v91.py 直接拒绝（字节级门禁）。
+      # 所以先挑 SDK 26.2 且 clang 含 1700.6.4.2 的 Xcode（镜像里还有 26.3 = 17C529，也带 iPhoneOS 26.2 SDK）；
+      # 没匹配到就退回最新的 SDK 26.2 Xcode（即 26.3），再不行退回最新 SDK。
+      - name: Pick Xcode by clang version (want 1700.6.4.2 + iPhoneOS SDK 26.2) and free disk space
         run: |
           set -euo pipefail
           echo "=== disk before ==="; df -h /
           shopt -s nullglob
-          PICK=""
+          PICK=""; WHY=""
           for app in /Applications/Xcode*.app; do
             # Xcode_26.2.0.app / Xcode.app 等是软链接（指向 Xcode_26.2.app 这种真身），必须跳过：
             # 否则会选中软链接、随后把真身 rm 掉 -> xcode-select: invalid developer directory
             if [ -L "$app" ]; then continue; fi
             sd="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
-            echo "$app  ->  iPhoneOS SDK ${sd:-?}"
-            if [ "$sd" = "26.2" ] && [ -z "$PICK" ]; then PICK="$app"; fi
+            cv="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos clang --version 2>/dev/null | head -1 || true)"
+            echo "$app  ->  iPhoneOS SDK ${sd:-?}  |  ${cv:-?}"
+            if [ -z "$PICK" ] && [ "$sd" = "26.2" ] && printf '%s' "$cv" | grep -q '1700\.6\.4\.2'; then
+              PICK="$app"; WHY="SDK 26.2 + clang-1700.6.4.2（与作者 icon-build.json 一致）"
+            fi
           done
+          if [ -z "$PICK" ]; then
+            for app in /Applications/Xcode*.app; do
+              if [ -L "$app" ]; then continue; fi
+              sd="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
+              if [ "$sd" = "26.2" ]; then PICK="$app"; WHY="fallback: 最新的 SDK 26.2 Xcode（clang 与作者不同，字节哈希门禁可能还会挂）"; fi
+            done
+          fi
           if [ -z "$PICK" ]; then
             # 镜像里没留 26.2 时退回 iPhoneOS SDK 最新的那个 Xcode（非作者验证过的工具链，仅警告）
             echo "::warning::runner 镜像里没有带 iPhoneOS SDK 26.2 的 Xcode，退回最新版 Xcode"
@@ -127,13 +141,14 @@ jobs:
               if [ -L "$app" ]; then continue; fi
               sd="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
               [ -n "$sd" ] || continue
-              if [ -z "$BEST" ] || [ "$(printf '%s\n%s\n' "$BEST" "$sd" | sort -V | tail -1)" = "$sd" ]; then BEST="$sd"; PICK="$app"; fi
+              if [ -z "$BEST" ] || [ "$(printf '%s\n%s\n' "$BEST" "$sd" | sort -V | tail -1)" = "$sd" ]; then BEST="$sd"; PICK="$app"; WHY="fallback: 最新 SDK $sd"; fi
             done
           fi
           if [ -z "$PICK" ]; then
             echo "::error::runner 镜像里找不到任何带 iPhoneOS SDK 的 Xcode（见上面列表）"; exit 1
           fi
-          echo "picked: $PICK"
+          echo "picked: $PICK  —— $WHY"
+          if ! printf '%s' "$WHY" | grep -q '1700.6.4.2'; then echo "::warning::所选 Xcode 的 clang 不是作者的 1700.6.4.2：$WHY"; fi
           for app in /Applications/Xcode*.app; do
             [ "$app" = "$PICK" ] || sudo rm -rf "$app"
           done
@@ -143,10 +158,24 @@ jobs:
           rm -rf "$HOME/Library/Developer/CoreSimulator/Caches" || true
           sudo xcode-select --switch "$PICK/Contents/Developer"
           echo "DEVELOPER_DIR=$PICK/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun --sdk iphoneos clang --version | head -2
           echo "=== disk after ==="; df -h /
 
       # 构建要的 llvm 目录里必须同时有 clang / llvm-objcopy / llvm-lib / llvm-rc
       # （llvm@20 自带）和 lld-link（在 lld@20 里）→ 自己拼一个 inputs/llvm-bin。
+      # run#4 里这一步花了 25 分钟：镜像自带 llvm@20，但没带 lld@20，intel 上 brew 没 bottle 只能源码编。
+      # 把 Cellar 缓存下来，后续重跑几秒恢复（第一次仍要编 25 分钟，跑完 post 阶段自动存缓存）。
+      - name: Restore Homebrew llvm@20 / lld@20 cache (skip 25 min source build on re-runs)
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/Cellar/lld@20
+            /usr/local/Cellar/llvm@20
+            /usr/local/opt/lld@20
+            /usr/local/opt/llvm@20
+          key: brew-llvm20-lld20-macos26intel-v1
+
       - name: Assemble LLVM 20 toolchain dir (clang + llvm-objcopy + llvm-lib + llvm-rc + lld-link)
         run: |
           set -euo pipefail
