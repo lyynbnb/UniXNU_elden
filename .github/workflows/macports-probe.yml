@@ -1,0 +1,36 @@
+name: "macports-probe: can macos-15-intel get clang-20/llvm-20 binaries?"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-15-intel
+    timeout-minutes: 240
+    steps:
+      - name: Install MacPorts 2.12.7 for Sequoia
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
+          sudo installer -pkg MacPorts-2.12.7-15-Sequoia.pkg -target /
+          /opt/local/bin/port version
+      - name: Sync ports tree
+        run: |
+          set -euo pipefail
+          sudo /opt/local/bin/port -q selfupdate || sudo /opt/local/bin/port -q sync
+          /opt/local/bin/port version
+      - name: Try binary-only install of clang-20 llvm-20
+        id: bin
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          time sudo /opt/local/bin/port -b -N install clang-20 llvm-20 2>&1 | tail -30
+          ls -la /opt/local/libexec/llvm-20/bin | head -30
+      - name: Result
+        run: |
+          echo "binary-only install outcome=${{ steps.bin.outcome }}"
+          if [ -x /opt/local/libexec/llvm-20/bin/clang ]; then /opt/local/libexec/llvm-20/bin/clang --version | head -3; /opt/local/libexec/llvm-20/bin/lld-link --version 2>/dev/null | head -2 || true; else echo "clang-20 NOT installed by binary-only attempt"; fi
