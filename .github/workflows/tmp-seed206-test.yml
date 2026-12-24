@@ -1,0 +1,21 @@
+name: tmp seed206 sparsebundle test
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: macos-26-intel
+    steps:
+      - name: probe
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/t && mkdir -p /tmp/t
+          hdiutil create -size 210944m -layout NONE -fs APFS -volname EldenData -type SPARSEBUNDLE /tmp/t/x.sparsebundle
+          ls -la /tmp/t/x.sparsebundle
+          plutil -p /tmp/t/x.sparsebundle/Info.plist
+          du -sh /tmp/t/x.sparsebundle
+          ls -l /tmp/t/x.sparsebundle/bands | head
+          df -h /
+          mkdir -p /tmp/t/mnt
+          hdiutil attach -readwrite -nobrowse -owners off -mountpoint /tmp/t/mnt /tmp/t/x.sparsebundle -plist > /tmp/t/attach.plist
+          diskutil info -plist /tmp/t/mnt | plutil -extract VolumeUUID raw -
+          hdiutil detach /tmp/t/mnt
