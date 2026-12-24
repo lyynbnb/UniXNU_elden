@@ -446,6 +446,73 @@ def build_ufs():
     t = once(t, anchor, anchor + '\nstatic bool eldenDataArgAlias(const char *name,const char *alias){unsigned a=0,b=0;return (PE_parse_boot_argn(name,&a,sizeof(a))&&a==1)||(PE_parse_boot_argn(alias,&b,sizeof(b))&&b==1);}', 'data arg alias helper')
     t = once(t, 'mode==2&&!eldenDataArg("elden-data-write-reviewed")', 'mode==2&&!eldenDataArgAlias("elden-data-write-reviewed","edw")', 'edw alias')
     t = once(t, 'eldenDataArg("elden-data-initialize")&&\n        eldenDataArg("elden-data-backup-reviewed")', 'eldenDataArgAlias("elden-data-initialize","edi")&&\n        eldenDataArgAlias("elden-data-backup-reviewed","edb")', 'edi edb aliases')
+    # Serialize the single-inflight fence owner: APFS can issue concurrent
+    # writes, and two un-locked eldenDataStoreWrite/sync callers would race
+    # the inflight slot (one fails, poisoning/failing the APFS I/O). Only one
+    # WRITE + SYNCHRONIZE CACHE + readback command may be outstanding.
+    t = once(t, 'static bool eldenDataValidate(void){',
+        'static IOLock *gEldenDataWriteLock;\nstatic bool eldenDataValidate(void){', 'data write lock decl')
+    t = once(t,
+        '            gEldenDataVerify=static_cast<uint8_t *>(IOMalloc(kDataMax));\n'
+        '            if(!gEldenDataVerify)reason="readback allocation";',
+        '            gEldenDataVerify=static_cast<uint8_t *>(IOMalloc(kDataMax));\n'
+        '            if(!gEldenDataVerify)reason="readback allocation";\n'
+        '            else if(!gEldenDataWriteLock && !(gEldenDataWriteLock=IOLockAlloc()))reason="write lock allocation";',
+        'data write lock alloc')
+    old_write = '''static int eldenDataStoreWrite(uint64_t rel,uint32_t blocks,const void *source){
+    if(storeMode()!=2||!gEldenDataValidated||!gEldenDataVerify||!source||!blocks||
+       rel>=gStoreRegionBlocks||blocks>gStoreRegionBlocks-rel)return 0;
+    while(blocks){
+        uint32_t count=blocks>kDataMax/4096?kDataMax/4096:blocks;if(count>32)count=32;
+        uint64_t absolute=gStoreRegionFirst+rel;
+        if(!elden_data_command_write(&gEldenDataCommand,absolute,count))return 0;
+        bool ok=hostWrite4k(0,absolute,count,source,true)==kIOReturnSuccess;
+        if(ok)ok=elden_data_command_sync(&gEldenDataCommand,true)&&hostSyncCache()==kIOReturnSuccess;
+        // Do not infer FUA support from a successful WRITE. Explicit sync and
+        // complete data readback are required before this first port reports it.
+        if(ok)ok=hostRead4k(0,absolute,count,gEldenDataVerify)==kIOReturnSuccess&&
+            !memcmp(source,gEldenDataVerify,count*4096);
+        elden_data_command_end(&gEldenDataCommand,ok);if(!ok)return 0;
+        source=static_cast<const uint8_t *>(source)+count*4096;blocks-=count;rel+=count;
+    }
+    return 1;
+}
+static int eldenDataStoreSync(void){
+    if(storeMode()!=2||!gEldenDataValidated||!elden_data_command_sync(&gEldenDataCommand,false))return 0;
+    bool ok=hostSyncCache()==kIOReturnSuccess;elden_data_command_end(&gEldenDataCommand,ok);return ok;
+}'''
+    new_write = '''static int eldenDataStoreWrite(uint64_t rel,uint32_t blocks,const void *source){
+    if(storeMode()!=2||!gEldenDataValidated||!gEldenDataVerify||!gEldenDataWriteLock||!source||!blocks||
+       rel>=gStoreRegionBlocks||blocks>gStoreRegionBlocks-rel)return 0;
+    IOLockLock(gEldenDataWriteLock);
+    int result=1;
+    while(blocks){
+        uint32_t count=blocks>kDataMax/4096?kDataMax/4096:blocks;if(count>32)count=32;
+        uint64_t absolute=gStoreRegionFirst+rel;
+        if(!elden_data_command_write(&gEldenDataCommand,absolute,count)){result=0;break;}
+        bool ok=hostWrite4k(0,absolute,count,source,true)==kIOReturnSuccess;
+        if(ok)ok=elden_data_command_sync(&gEldenDataCommand,true)&&hostSyncCache()==kIOReturnSuccess;
+        // Do not infer FUA support from a successful WRITE. Explicit sync and
+        // complete data readback are required before this first port reports it.
+        if(ok)ok=hostRead4k(0,absolute,count,gEldenDataVerify)==kIOReturnSuccess&&
+            !memcmp(source,gEldenDataVerify,count*4096);
+        elden_data_command_end(&gEldenDataCommand,ok);if(!ok){result=0;break;}
+        source=static_cast<const uint8_t *>(source)+count*4096;blocks-=count;rel+=count;
+    }
+    IOLockUnlock(gEldenDataWriteLock);
+    return result;
+}
+static int eldenDataStoreSync(void){
+    if(storeMode()!=2||!gEldenDataValidated)return 0;
+    bool locked=gEldenDataWriteLock&&!panic_active();
+    if(locked)IOLockLock(gEldenDataWriteLock);
+    int result=elden_data_command_sync(&gEldenDataCommand,false)==1;
+    bool ok=result&&hostSyncCache()==kIOReturnSuccess;
+    if(result)elden_data_command_end(&gEldenDataCommand,ok);
+    if(locked)IOLockUnlock(gEldenDataWriteLock);
+    return ok;
+}'''
+    t = once(t, old_write, new_write, 'serialized Data writes and sync')
     p.write_text(t, newline='\n')
 
     # sdp=2 alias in NativeUfs.cpp storeMode()
