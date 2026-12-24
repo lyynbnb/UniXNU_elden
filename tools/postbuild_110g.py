@@ -572,7 +572,7 @@ static int eldenDataStoreSync(void){
                                    '-I', str(ROOT / 'drivers/EldenPersistentData')])
     set_cmd_opt(c, '-ivfsoverlay', ovp)
     run(c, cwd=compile_cwd(c, ov2), log=POST / 'ShengUfs.log')
-    if b'ELDEN_DATA_PERSIST' not in new_obj.read_bytes():
+    if b'elden_data_rpc_ready' not in new_obj.read_bytes():
         raise RuntimeError('ShengUfs.o missing persistent Data code')
     print('[*] compiled ShengUfs.o with ELDEN_DATA_STORE=1', flush=True)
 
