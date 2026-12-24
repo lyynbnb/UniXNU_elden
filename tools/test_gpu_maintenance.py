@@ -113,7 +113,14 @@ def main():
         record['tests'][name]=entry
         if not entry['pass']:
             text=(out/(name+'-run.log')).read_text(errors='replace')
-            raise SystemExit(f"{name} failed rc={proc.returncode}; see {out/(name+'-run.log')}; log={text[-4000:]!r}")
+            if sys.platform=='darwin':
+                try:
+                    l=subprocess.run(['xcrun','lldb','-b','-o','run','-o','bt all','-o','quit','--',str(out/('test-'+name))],
+                        capture_output=True,text=True,timeout=120)
+                    (out/(name+'-lldb.log')).write_text(l.stdout+l.stderr)
+                except Exception as e:
+                    (out/(name+'-lldb.log')).write_text('lldb diagnostic failed: '+repr(e))
+            raise SystemExit(f"{name} failed rc={proc.returncode}; see {out/(name+'-run.log')}; lldb={out/(name+'-lldb.log')}; log={text[-4000:]!r}")
     record['pass']=True
     (out/'result.json').write_text(json.dumps(record,indent=2)+'\n')
     print('PASS: maintenance host suite ('+', '.join(wanted)+')')
