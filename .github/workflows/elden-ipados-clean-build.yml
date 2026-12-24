@@ -46,10 +46,10 @@ on:
         type: string
         default: "stock-inputs"
       runner_label:
-        description: "runner 标签：macos-15 = macOS 15.8.3 arm64；macos-15-intel = macOS 15.8.3 x86_64；macos-26-intel = macOS 26.7.3 x86_64（已实测：加 codesign --pagesize 4096 补丁后产物与冻结值逐字节一致）"
+        description: "runner 标签：macos-15 = macOS 15 arm64；macos-26 = macOS 26 arm64；macos-15-intel / macos-26-intel = x86_64"
         type: choice
-        options: [macos-15, macos-15-intel, macos-26-intel]
-        default: macos-26-intel
+        options: [macos-26, macos-15, macos-15-intel, macos-26-intel]
+        default: macos-26
 
 permissions:
   contents: read
