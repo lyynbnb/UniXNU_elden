@@ -309,7 +309,7 @@ private:
         }
         CpuJob job={reinterpret_cast<const uint8_t *>(frame.base),reinterpret_cast<uint8_t *>(d.contents),frame.stride,scanout_.stride,
                     frame.width,frame.format,codes};
-        dispatch_apply_f(frame.height,dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH,0),&job,&Presenter::cpuRow);
+        for(uint32_t y=0;y<frame.height;++y) cpuRow(&job,y);
         copyStagingToScanout(d);
         lastCommandStatus=-2;lastCommandError=0;
         return kOk;
