@@ -236,15 +236,31 @@ def main():
         raise ValueError('Entry transform evidence mismatch')
 
     # Extract the known-good boot payload assets from the v7 touch7 boot image
-    # (shim + 4 MiB UEFI.fd + 56 MiB FAT16). This keeps the v91 loader, menu,
+    # (4 MiB UEFI.fd + 56 MiB FAT16). This keeps the v91 loader, menu,
     # data seed, icon trust entries and 8 GiB ADT template byte-identical to v7.
     img = boot_image.read_bytes()
     assert img[:8] == b'ANDROID!', 'boot-image must be an Android boot v4 image'
     raw = gzip.decompress(img[4096:4096 + struct.unpack_from('<I', img, 8)[0]])
-    shim = raw[:128]
     fd = raw[128:128 + 4194304]
     fat_img_src = raw[128 + 4194304:128 + 4194304 + 58720256]
-    assert len(shim) == 128 and len(fd) == 4194304 and len(fat_img_src) == 58720256
+    assert len(raw) == 128 + 4194304 + 58720256
+    assert len(fd) == 4194304 and len(fat_img_src) == 58720256
+    # The v7 shim is compiled for a 56 MiB embedded FAT. Rebuild it for the
+    # 80 MiB frame here so UEFI sees the full FAT and reads EFI/UniXNU/unixnu.toml.
+    clang = Path(inputs['llvm']) / 'clang'
+    if not clang.is_file():
+        raise ValueError(f'BootShim clang missing: {clang}')
+    shim_path = out / 'BootShim-80m.bin'
+    subprocess.run([sys.executable, str(REPO / 'scripts/build_boot_shim.py'),
+                    '--clang', str(clang), '--payload-bytes', str(PAYLOAD_BYTES),
+                    '--output', str(shim_path)], check=True)
+    shim = shim_path.read_bytes()
+    assert len(shim) == 128
+    assert struct.unpack_from('<Q', shim, 0x10)[0] == 0x00400000 + PAYLOAD_BYTES
+    movz = struct.unpack_from('<I', shim, 0x6c)[0]
+    assert movz & 0xFFE0001F == 0xD2800000, 'BootShim payload size must be a single MOVZ'
+    payload_imm = ((movz >> 5) & 0xFFFF) << (16 * ((movz >> 21) & 3))
+    assert payload_imm == PAYLOAD_BYTES, f'BootShim payload {payload_imm:#x} != {PAYLOAD_BYTES:#x}'
     fat = Fat(fat_img_src)
     base_adt = fat.read('EFI/UniXNU/Payloads/kernel.macho.adt')
     base_trust = fat.read('EFI/UniXNU/Payloads/kernel.macho.trustcache')
@@ -303,7 +319,9 @@ def main():
     }
     fat_img = build_fat16_80m(fat_files)
     assert len(fat_img) == PAYLOAD_BYTES
+    assert Fat(fat_img).read('EFI/UniXNU/unixnu.toml') == menu_text.encode('utf-8')
     raw = shim + fd + fat_img
+    assert len(raw) == 128 + 4194304 + PAYLOAD_BYTES
     compressed = gzip.compress(raw, mtime=0)
     assert len(compressed) + 4096 + 65536 < 100663296, len(compressed)
 
@@ -356,6 +374,7 @@ def main():
         'trust_cdhashes': sorted([cdhashes['plugin'], cdhashes['turnip'], cdhashes['probe']]),
         'menu': menu_info,
         'boot_asset_source': {'image_sha256': sha_file(boot_image),
+                              'shim_sha256': sha_bytes(shim), 'shim_payload_bytes': PAYLOAD_BYTES,
                               'fd_sha256': sha_bytes(fd), 'loader_sha256': sha_bytes(loader),
                               'data_sha256': sha_bytes(data), 'trust_base_sha256': sha_bytes(base_trust),
                               'adt_base_sha256': sha_bytes(base_adt)},
