@@ -369,6 +369,30 @@ def compile_cmd(cmd, obj, extra=None):
     return cmd
 
 
+def compile_cwd(cmd, ov):
+    # XNU compile commands use `-include meta_features.h` relative to their
+    # original build directory. replay_xnu_objects staged that generated header
+    # in the VFS-overlaid project tree, not in our copied source directory.
+    dirs = [str(v).split('=', 1)[1] for v in cmd
+            if str(v).startswith('-fdebug-compilation-dir=')]
+    if dirs:
+        want = dirs[-1].rstrip('/') + '/meta_features.h'
+        hits = [n for n in ov.get('roots', [])
+                if n.get('type') == 'file' and n.get('name') == want]
+        if len(hits) == 1:
+            parent = Path(hits[0]['external-contents']).parent
+            if parent.is_dir():
+                return parent
+    hits = [n for n in ov.get('roots', [])
+            if n.get('type') == 'file'
+            and n.get('name', '').endswith('/iokit/DEVELOPMENT/meta_features.h')]
+    if len(hits) == 1:
+        parent = Path(hits[0]['external-contents']).parent
+        if parent.is_dir():
+            return parent
+    raise RuntimeError('Cannot resolve original XNU compile directory for meta_features.h')
+
+
 def find_job(recs, basename):
     hits = [r for r in recs if str(r.get('source', '')).endswith('/' + basename)]
     if len(hits) != 1:
@@ -547,7 +571,7 @@ static int eldenDataStoreSync(void){
                                    '-I', str(ROOT / 'drivers'), '-I', str(ROOT / 'package'),
                                    '-I', str(ROOT / 'drivers/EldenPersistentData')])
     set_cmd_opt(c, '-ivfsoverlay', ovp)
-    run(c, cwd=src_dir, log=POST / 'ShengUfs.log')
+    run(c, cwd=compile_cwd(c, ov2), log=POST / 'ShengUfs.log')
     if b'ELDEN_DATA_PERSIST' not in new_obj.read_bytes():
         raise RuntimeError('ShengUfs.o missing persistent Data code')
     print('[*] compiled ShengUfs.o with ELDEN_DATA_STORE=1', flush=True)
@@ -632,7 +656,7 @@ def build_ramblock():
     new_obj = POST / 'NativeRamBlock.o'
     c = compile_cmd(cmd, new_obj, ['-DELDEN_DATA_STORE=1', '-I', str(ROOT / 'drivers/EldenPersistentData')])
     set_cmd_opt(c, '-ivfsoverlay', ovp)
-    run(c, cwd=src_dir, log=POST / 'NativeRamBlock.log')
+    run(c, cwd=compile_cwd(c, ov2), log=POST / 'NativeRamBlock.log')
     old_ar = OUT / 'native/archives/RamBlock/libRamBlock.a'
     names = [n for n in subprocess.check_output([ar_tool(), 't', str(old_ar)], text=True).splitlines() if n and not n.startswith('__.SYMDEF')]
     repl = [n for n in names if 'NativeRamBlock' in n] or (names if len(names) == 1 else [])
@@ -684,7 +708,7 @@ def build_keyevents():
     new_obj = POST / 'EldenKeyEventsGlue.o'
     c = compile_cmd(cmd, new_obj)
     set_cmd_opt(c, '-ivfsoverlay', ovp)
-    run(c, cwd=src_dir, log=POST / 'EldenKeyEventsGlue.log')
+    run(c, cwd=compile_cwd(c, ov2), log=POST / 'EldenKeyEventsGlue.log')
     old_ar = OUT / 'native/archives/display/libNativeLegacyDisplay.late.a'
     if not old_ar.is_file():
         raise RuntimeError(f'display archive missing: {old_ar}')
@@ -774,7 +798,7 @@ def build_kern_exec():
     new_obj = POST / 'kern_exec.o'
     c = compile_cmd(cmd, new_obj, ['-DELDEN_DATA_STORE=1'])
     set_cmd_opt(c, '-ivfsoverlay', ovp)
-    run(c, cwd=src_dir, log=POST / 'kern_exec.log')
+    run(c, cwd=compile_cwd(c, ov2), log=POST / 'kern_exec.log')
     # overwrite the object referenced by the core results and update its sha
     old_obj = Path(rec['output'])
     old_obj.write_bytes(new_obj.read_bytes())
@@ -1049,7 +1073,9 @@ def patch_boot_image(boot_dir: Path):
     buf = b''; c = out_cl
     while 2 <= c < 0xFFF8:
         o = data_off + (c - 2) * spc * bps; buf += fat2[o:o + spc * bps]; c = struct.unpack_from('<H', fat2, fat1_off + c * 2)[0]
-    if buf[:out_sz] != raw_bytes or tomllib.loads(buf[:out_sz].decode())['entry'][0]['args'] != cfg['entry'][0]['args']:
+    parsed_new = tomllib.loads(buf[:out_sz].decode())
+    parsed_expected = tomllib.loads(toml_text)
+    if buf[:out_sz] != raw_bytes or parsed_new != parsed_expected:
         raise RuntimeError('TOML rewrite verification failed')
     print(f'[*] TOML replaced: session={session} T1={len(cfg["entry"][0]["args"].encode())} bytes', flush=True)
 
