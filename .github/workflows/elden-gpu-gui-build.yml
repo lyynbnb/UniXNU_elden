@@ -466,6 +466,7 @@ jobs:
           out/clean-gui-gpu/source/xnu
           out/clean-gui-gpu/linked
         if-no-files-found: error
+        include-hidden-files: true
         retention-days: 30
         compression-level: 1
     - name: Upload original kernelcache for GPU link
@@ -474,6 +475,7 @@ jobs:
         name: elden-gpu-original-kernelcache-v1
         path: inputs/21H461/kernelcache.decompressed
         if-no-files-found: error
+        include-hidden-files: true
         retention-days: 30
         compression-level: 1
     - name: Upload baseline logs on failure
@@ -570,6 +572,7 @@ jobs:
           host/prepared
           host/shader-prefix
         if-no-files-found: error
+        include-hidden-files: true
         retention-days: 30
         compression-level: 1
     - name: Upload host logs on failure
@@ -889,6 +892,7 @@ jobs:
           out/gpu/gpu-abi.json
           out/gpu/metal/result.json
         if-no-files-found: error
+        include-hidden-files: true
         retention-days: 30
         compression-level: 1
     - name: Upload GPU build logs on failure
