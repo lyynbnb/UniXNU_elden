@@ -10,6 +10,7 @@ The cleanup build stays byte-identical to 001054a; this script only edits
 the disposable build output tree after every frozen stage proof exists.
 """
 from __future__ import annotations
+import base64
 import configparser
 import errno
 import gzip
@@ -65,6 +66,29 @@ def once(text: str, old: str, new: str, label: str) -> str:
     if n != 1:
         raise RuntimeError(f'{label}: expected 1 match, got {n}')
     return text.replace(old, new, 1)
+
+
+_OVERRIDES_206G = {
+    'package/EldenDataBoard.h': 'H4sIAAAAAAACA41S227aQBB991eMwktABVxEiJpUlWxMkBUXLOxIyZPZeocwqrOLdtek/H3HDmmRgtRKliXvnMuOzxn2IEujx35CJSqL/ViicrQhNDcQZlF/1J9WouZBKhxPoDf0hj0ItTASKnHQtYNSK2dE6WCjDbgtwuhqAnMK4ena92/AaO2goj1aIAWBkkaThLWtd2jWnzzotZzXra4Q1uxkpHBiDTthHDnSCsiCREklX0CC08A8S7a9TZDeZRAxftDorHAvKmI6tpLzNAeh5NsFtigkGmA5iXve9ZYhLMyP4ilLvpC1jRsbvBpy2CgOvc7OiOcXwbwSvQ6psqolwlfrJCk32H7zOhI3pBBmSTRbFFGQB0XysAC/PjdJg1Ue5/FyARfvi16cw4XJcnoPY//L5KxMspzH0yApvgePcPkQL/LJuJhejvxJt/fZH43/vrrn2FkezGdF+JTPslP2f3HZ+SPz6tS329QjwWdRHppiWCeUs/ATd2/1aL6lqDTLlmInSnIHcGgZolV1uD2GA8ccOY8mV8PZ2TbSpkZtrj90rfhMb04rQ2zH0OaUwRZhQ7+4MkkYNII12kEb6ce17uJVlsOfjfzzuwf/xqyWy/z4g06RvwHJmUDzZQMAAA==',
+    'drivers/EldenPersistentData/Gpt.h': 'H4sIAAAAAAACA62RT0sDMRDF7/spBnrRJWvtH4q4rgdtUUGw0B4EkZBmp23oNrskk4OWfneTthaXbW/uIYffm+S9eduOYTIevievSqK2mLzkqEnNFZpbeJgMk27yWAjnhbEgr0DcjlqVEYu1gFJLjFpKy8LlCHeW8llZFlfL+zrMcd5gSlNg9FWhl8GScZJg4zwf9DmBdMZ4NzYTcuUqNlfGEiuEPzw1Cm0aRnvdMFo6fcRcGrmTbrySK7v66Aw+0y2MCr/WUJB4qugZRY4mjVC7NWz+Km+r7Jo1R0fGlCZLOjVpLJRn3Rob7UNkSa+Gp8IskLKkv00jHw0waDz3Il9UxJc7kwtZakvwmz1mVn0jJ3asJGzPi5lgoWQ4FNMMC/HlSZfK5z14nLrEzthHcOb7x6eOK8a0a4rvf3cDhwb8cj8HThVRsgIAAA==',
+    'drivers/EldenPersistentData/Gpt.c': 'H4sIAAAAAAACA41WbW/aSBD+zq8wOYl4wSS2oZTEXlftJdeLdHeKrjmpUpQiY9ZhAzHGL1JbzP32m301BpKLJZb1M7vz8szsrM+7xpfbq6/9P2hEkpz0b2YkKWhMSXZpfPpy1Xf7vy7DEgS3YQESo3ve+oUm0bKcEePkc1qczU92gOslbL8Ki/DTKsxmDZmfFxlNHs/mQSsvwoJGRkmTYuBOCmNJBq4ZrZK84NgYoG6KNhkpyiwx0nv7oTLVYpTeOw++P24gLiDOqAENAHKH3nbX2GjIjY2GLxvjrqRIqGLrkUB6Q+T7A7epjzsfZdGBOiunPwnMEmu6Wi2NOQlnJEOblgFPvRH/c/PXHUz//PjV46J4lZlyJ8W2R/3Eo70e2kTfsFDR6dAAOyP48137g32Z3tMHj+0qk5w+JmRmTGkBO2H0x2yE3RE2oyBw0DfT/k5m0/F44Nplx7TLvhl1HIQQxMSMSwL+jbzWtgU+GoTlcjKDZE4e02IiPHgl1JrhMC8my2kogp+G0aJMLV0ZUDO/c1VGd1UWkhQam+20qtqAVFXSxkP7YlRVz+Q5ek7N1Dq5/u3GuP34992JNUZVJVMyRm1sf3dseDTm2gjJSA4tXmfZKvOaWWDuY7nZcZEHnjDIv3Crik0C4QrLsojVKrKSgGW1Z/Q2g0fin+ONvfXmZ1GZZXC0MK9MCGGIABS0KWzgMiymWa6XDW0GMa41MkbC1vwM1GWU5Erynm+PViW3Isjj2+W6CYSnBaCFEZ/+MOdnM5ovrLT3bmRBnJ5KlUpwUBcwJECCvgPZ0EG1sSki+aDklw5icoHWYudSLQAxNwRPWzrNFbJJ4LjjOv9DSAMHJDX+iE2ZHl8i6j3AWvtbq4OX8nS5ihY5Nut2IB3pgl1IwcU7dM4KRFMjozE1tT4WHjBPJFQ7U1XCQKCAvl6ELhUJ8tlR6TaU6VClLvm+o+pNMbPTiOeeXGq/0AXSkKoecOxEp9ZefwhVfwgTay+g+nlZ33pf31Tpm76iT6evW4TZIykmnBDrAGas7zWgNfwgLe1pVaX9QBfxuh+IzHJY1e5ar+Awt8JRmRDAmAkOiRpQLjPdrIyEDlHigO0cRy7Zea+7YT/gp3It/19oQLeQKJFYRdiPAhqCvF+QcoDVMet5YeLzBVBFeiYNQh+3OIJEGwzFmxWHy5w1wqbfx3y5FmJ5ttRVJZKQw3WlLz8tE9efclLcgq1mueiSIDjsUR6H3g7fKzPQ0FC5AGABXwneApSxBRUm94sHFnybvSJQW9CkJF7roI52Gi9hvdiq2y7hjVhvAW2iFaW6Cnj/SVUF8O7EJf/L1AErTxDCk0+9pwYdRyiJgZKnJiVpRnJ2ybzGilxT4VgRI5Ej3DT52SEo5gTFNUNxkyHJkqQJ84WdTixf+ZGE8ydrj8D9asVseKHMDwjb6pn8UGtSk4TP5N4ZPeDNaXlq2dZpzkfCx4yPMz6GfCz0fNvIce0fXI1MJ29Lq9hkc/im2uyH2+vJcg8ciG63LdWvPPYjMd5xcZPBvSS+d1kWId8sjWCOVfZbVTWaJOajt9sheU72CW58M6qTjB34Jj1mbtv6D9xlLmBnDAAA',
+    'drivers/EldenPersistentData/Layout.c': 'H4sIAAAAAAACA41WW2/bNhR+z69gO8CQbEm+tE23yPLg1EYQwMuKJQM6FIFCW5TDTBYFkkqaRf7v41WSHXuLHiSS5+O5fOccUv0uuP46++Yv8ArlDPmXCco5TjGiZ+D8euaP/C8ZLIXgK+RCArr9k59wvsrKBIH3C/hMSh7cv2+tzTOhYQY5PCeQJjuyMeMU5+vgfnKyJCQDSELjRGDjFck5xDlz6u1/wHyNAPVKnPPTjzEHKaaMN9NlRlZ/M/flBIiHIl7S3Kx1OjSwI7VpEtFADczcN9Nxg9PfcWRXfGcH6YYn21c+k0dEM1jsuwy9vYWlcRKnzjto9FfVu6UZusb5FGYMhQrZ74IZTlNEUb5CYEU2BaSYkZwB+EhwAqTlNCNPgKQA/RDkMvyIAMoTAJOEIsYQC2SmWtRAE3K01INfzde3AuvZmVnwDWBs/TxEwRPOE/IUa4DT5OaZI9akqruTK0lDQ4JEVpWjvp2Pg18+uVWlJpP5Yja/imfTm2m8+P3i8st0Ef82/XaArdpOAdeIRWp3X6g69ZaYb2AROUrQ+zD6fPrZ7cvPz3qncSzSco3uDUNjgtMSyaCF+nbMmSr6Juu6CUBXvI4WawbbM0oIj5WbhhJHZtVtlkNZAXIK8Ea4BjKRXgZwDu5YWSB6FwJ+jxnQngCSZ8+APInquBONSqWTdzb7kmyBsaztOT2l63Ijujq0WOnn5M/Lq5sPI0l2Ven+kctHVFwgskGcPmsV+6QU4QZtGOJOp/AGHsP/IJI6heuGRSBKmmOOSR7tNZD7osmTRn017A23dV9cEUVMf12K00VQwrA4WGzYZ4IX1CZOkCRaRR5nEgsUe3VnFIFEHjM/MDY1Klb2/g9bZ3hVUkZopKRWjaAJSidfK9Fo79NwtA31uBc1+Lr9pJqUUKcUQa9zGVE0CPF4FOJez30pAsZFyN/x7VEDrY66vplezOPzv27m16pV2oatHmt4uxub7nlpWtTW0bPgcPd6HY1y31RNRZCRNV7BLN7AH9FhjaKSjGGJ0UO7+z/Z1tAm7t2twvDrnbIie0N/15EWid5RybbuMG1uoizoA7aqWpOxvm7exg4TPYSOBtjS6uul7V6TmitWvtn32+ilqTnPVsHgth4O5dAKpWVtYXu0ME27a/1uf2cqFLu6btVuQ46R1aXXktrD7NA/Q+sw8RoVujVfqXwTt/bZiepBRPUwxuGDcFu4cuBPoDZmzT7cvt2ebrOtye0jzHASqStI3ixRYW+lgbyS/gVtZE3DtgkAAA==',
+}
+
+
+def apply_206g_source_overrides():
+    """Copy the 206 GiB GPT/Layout sources into the pinned 001054a tree.
+
+    The clean-build checkout stays at 001054a, whose Gpt/Layout/board files
+    still describe the old fixed 110 GiB ipados layout.  These four overrides
+    make ShengUfs and the persistent-Data modules read the live userdata GPT.
+    """
+    for rel, encoded in _OVERRIDES_206G.items():
+        data = gzip.decompress(base64.b64decode(encoded))
+        p = ROOT / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        print(f'[*] 206GiB source override: {rel} sha={hashlib.sha256(data).hexdigest()[:16]}', flush=True)
 
 
 def apply_v11_vdog_source_patches(t: str) -> str:
@@ -1332,6 +1356,7 @@ def patch_boot_image(boot_dir: Path):
 
 def main():
     POST.mkdir(parents=True, exist_ok=True)
+    apply_206g_source_overrides()
     patch_files()
     data = build_data_seed()
     if '--seed-only' in sys.argv:
