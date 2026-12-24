@@ -466,6 +466,7 @@ jobs:
           out/clean-gui-gpu/source/xnu
           out/clean-gui-gpu/linked
           out/clean-gui-gpu/xnu/build/objects
+          out/clean-gui-gpu/units
         if-no-files-found: error
         include-hidden-files: true
         retention-days: 30
