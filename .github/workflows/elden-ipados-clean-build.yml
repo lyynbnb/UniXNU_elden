@@ -547,6 +547,13 @@ jobs:
           path: out/clean-gui/post110g/data
           key: elden-seed110g-v1
 
+      - name: Backup restored 110G seed cache
+        if: ${{ inputs.variant == 'gui' && steps.seedcache.outputs.cache-hit == 'true' }}
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/seed110g_saved
+          cp -a out/clean-gui/post110g/data /tmp/seed110g_saved
+
       - name: Start 110G seed build in background
         if: ${{ inputs.variant == 'gui' && steps.seedcache.outputs.cache-hit != 'true' }}
         run: |
@@ -573,6 +580,7 @@ jobs:
         run: |
           set -euo pipefail
           OUT="$GITHUB_WORKSPACE/out/clean-$VARIANT"
+          rm -rf "$OUT"
           .venv/bin/python -B tools/build_clean.py \
             --variant "$VARIANT" \
             --inputs "$GITHUB_WORKSPACE/inputs/inputs.json" \
@@ -587,6 +595,16 @@ jobs:
         with:
           path: out/clean-gui
           key: elden-clean-gui-${{ inputs.runner_label }}-001054a-v1
+
+      - name: Place restored 110G seed cache
+        if: ${{ inputs.variant == 'gui' && steps.seedcache.outputs.cache-hit == 'true' }}
+        run: |
+          set -euo pipefail
+          rm -rf out/clean-gui/post110g/data
+          mkdir -p out/clean-gui/post110g/data
+          cp -a /tmp/seed110g_saved/. out/clean-gui/post110g/data/
+          test -f out/clean-gui/post110g/data/data.packed
+          test -f out/clean-gui/post110g/data/result.json
 
       - name: Wait for background 110G seed build
         if: ${{ inputs.variant == 'gui' && steps.seedcache.outputs.cache-hit != 'true' }}
