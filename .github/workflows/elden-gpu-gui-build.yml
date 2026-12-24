@@ -465,10 +465,7 @@ jobs:
           out/clean-gui-gpu/native
           out/clean-gui-gpu/source/xnu
           out/clean-gui-gpu/linked
-          out/clean-gui-gpu/xnu/build/objects/1006-attempt1.o
-          out/clean-gui-gpu/xnu/build/objects/1007-attempt1-segments0.o
-          out/clean-gui-gpu/xnu/build/objects/1008-attempt1.o
-          out/clean-gui-gpu/xnu/build/objects/1009-attempt1.o
+          out/clean-gui-gpu/xnu/build/objects
         if-no-files-found: error
         include-hidden-files: true
         retention-days: 30
