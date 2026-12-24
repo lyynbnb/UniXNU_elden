@@ -62,6 +62,26 @@ def main():
         # Verify the container reports the larger store, then detach every attached entity.
         listed=subprocess.run(['diskutil','apfs','list','-plist'],capture_output=True,text=True)
         (out/'apfs-list.plist').write_text(listed.stdout if listed.returncode==0 else listed.stderr)
+        # Prefer Data-seed copies of backboardd's AnyUser prefs over a kernel mount overlay, so the
+        # third addon mount slot can stay the iPadOS 17 wallpaper PNG overlay.  The owner Data mount
+        # is at /private/var, hence mobile/... and root/... under the APFS volume root.
+        mount=next((Path(e['mount-point']) for e in info.get('system-entities',[]) if e.get('mount-point')), None)
+        if mount is None:
+            mounted=subprocess.run(['hdiutil','mount','-plist',devs[0]],capture_output=True,text=True)
+            if mounted.returncode==0:
+                mp=plistlib.loads(mounted.stdout.encode())
+                mount=next((Path(e['mount-point']) for e in mp.get('system-entities',[]) if e.get('mount-point')), None)
+        print('mount point', mount, 'root entries', sorted(x.name for x in mount.iterdir()) if mount else None, flush=True)
+        if mount is None: raise SystemExit('APFS seed volume did not mount')
+        prefs=plistlib.dumps({'CAEnableDeepFramebuffer':False,'CAEnableFramebufferCompression':False,'CAEnableIOSurfaceCompression':False},fmt=plistlib.FMT_BINARY)
+        for rel,uid,gid in [('mobile/Library/Preferences/com.apple.backboardd.plist',501,20),
+                            ('mobile/Library/Preferences/backboardd.plist',501,20),
+                            ('root/Library/Preferences/com.apple.backboardd.plist',0,0),
+                            ('root/Library/Preferences/backboardd.plist',0,0)]:
+            dest=mount/rel; dest.parent.mkdir(parents=True,exist_ok=True); dest.write_bytes(prefs); dest.chmod(0o644)
+            subprocess.run(['sudo','chown',f'{uid}:{gid}',str(dest)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            print('wrote',rel,len(prefs),flush=True)
+        subprocess.run(['sync'])
     finally:
         for dev in reversed(devs):
             subprocess.run(['hdiutil','detach',dev],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
