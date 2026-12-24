@@ -7,6 +7,11 @@ on:
         required: true
         default: '51546552562'
         type: string
+      runner:
+        description: 'Hosted macOS runner label (macos-26 arm64 or macos-26-intel)'
+        required: false
+        default: 'macos-26'
+        type: string
 permissions:
   actions: read
   contents: read
@@ -26,7 +31,7 @@ env:
   SHA_TESTKEY: 88bd0278559c5f54b709560987f2f5dd67f1afe42b2c6576a2d5fdf5fe0c6d69
 jobs:
   gpu-build:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 300
     steps:
     - name: Check out GPU build branch
