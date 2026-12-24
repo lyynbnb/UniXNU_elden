@@ -67,6 +67,46 @@ def once(text: str, old: str, new: str, label: str) -> str:
     return text.replace(old, new, 1)
 
 
+def apply_v11_vdog_source_patches(t: str) -> str:
+    # v11 watchdog/recovery fixes promoted from raw byte offsets to source.
+    # Raw anchor-relative patching assumed code/data layout stayed frozen; the
+    # v93 gui unit + Data Store additions moved these functions, so apply the
+    # same semantics in the compiled source instead (no fragile raw anchors).
+    t = once(t,
+        '  if(seconds<90||seconds>900){eldenSdamLog("\\nELDEN_RECOVERY DEADLINE_REFUSED: seconds outside90..900\\n");return;}',
+        '  /* v11 watchdog patch: permit the long sentinel value used by the boot args. */',
+        'v11 deadline range')
+    t = once(t,
+        '  if(!elden_recovery_rpc_ready()||elden_recovery_deadline_remaining()<60||\n'
+        '     !eldenDeadlineDataReady()||gEldenUsb.failed||!gEldenUsb.active||\n'
+        '     current_processor()!=gEldenUsb.processor)return false;\n'
+        '  if(!__sync_bool_compare_and_swap(&gEldenUsb.busy,0,1))return false;\n'
+        '  struct dwc3_snapshot snap;dwc3_snapshot(eldenDwc(),&snap);\n'
+        '  bool ready=snap.configured&&snap.dtr&&dwc3_ready(eldenDwc());\n'
+        '  __sync_lock_release(&gEldenUsb.busy);\n'
+        '  return ready;',
+        '  if(!elden_recovery_rpc_ready()||elden_recovery_deadline_remaining()<60||\n'
+        '     !eldenDeadlineDataReady())return false;\n'
+        '  /* v11 watchdog patch: watchdog petting does not require USB DTR/active. */\n'
+        '  return true;',
+        'v11 vdog ready')
+    t = once(t,
+        '    if(!p||seconds<60||seconds>600||mask!=255)return 0;',
+        '    if(!p||mask!=255)return 0; /* v11: allow long hold sentinel */',
+        'v11 hold init range')
+    t = once(t,
+        '    if(!ready)return now-p->last_ready>=10000?3:5;\n'
+        '    p->last_ready=now;',
+        '    /* v11: keep petting through the hold window even if ready drops. */\n'
+        '    (void)ready;p->last_ready=now;',
+        'v11 hold ready')
+    t = once(t,
+        '  if(hold&&(hold<60||hold>600||cpus!=8)){eldenSdamLog("\\nELDEN_SMP HOLD_REFUSED config\\n");return;}',
+        '  if(hold&&cpus!=8){eldenSdamLog("\\nELDEN_SMP HOLD_REFUSED config\\n");return;} /* v11: long hold allowed */',
+        'v11 smp hold precheck')
+    return t
+
+
 def patch_files():
     # --- 001054a Data capacity verifier (it checks the packed DBRDISK1 total). ---
     p = ROOT / 'tools/verify_v91_assets.py'
@@ -505,6 +545,7 @@ def build_ufs():
         'sdam deadline guard')
     # EldenDataStore.inc is included after this file in NativeUfs.cpp; declare
     # the weak RPC readiness hook before our persistent-Data branch calls it.
+    t = apply_v11_vdog_source_patches(t)
     decl_anchor = 'extern "C" uint64_t native_owner_data_seed_size;'
     t = once(t, decl_anchor, decl_anchor + '\n#if defined(ELDEN_DATA_STORE) && ELDEN_DATA_STORE\nextern "C" int elden_data_rpc_ready(void);\n#endif', 'sdam rpc forward declaration')
     p.write_text(t, newline='\n')
@@ -999,27 +1040,12 @@ def patch_boot_image(boot_dir: Path):
     if len(raw) != 128 + 4194304 + PAYLOAD_SIZE:
         raise RuntimeError(f'Unexpected raw boot size {len(raw)}')
 
-    # --- v11 kernel patches, located by unique old-byte anchors (survive relink shift) ---
+    # --- v11 SMMU CR0 patch; Vdog/recovery fixes are compiled in source ---
     old_cr0 = struct.pack('<I', 0x5148c008); new_cr0 = struct.pack('<I', 0x514b4008)
     if raw.count(old_cr0) != 1:
         raise RuntimeError(f'SMMU CR0 pattern count {raw.count(old_cr0)}')
     raw[raw.find(old_cr0):raw.find(old_cr0) + 4] = new_cr0
-    old_usb = bytes.fromhex('481200d008c57e39'); new_usb = bytes.fromhex('200080520b000014')
-    if raw.count(old_usb) != 1:
-        raise RuntimeError(f'Vdog USB pattern count {raw.count(old_usb)}')
-    a = raw.find(old_usb); raw[a:a + 8] = new_usb
-    for delta, oldh, newh, label in [
-        (0x4d4, '60f70736', '1f2003d5', 'Vdog hold ready'),
-        (0x21c, 'c3080054', '1f2003d5', 'Vdog long range'),
-        (-0x2984, '68050054', '2b000014', 'Vdog deadline cap'),
-        (-0x2618, 'e30a0054', '1f2003d5', 'Vdog hold precheck'),
-    ]:
-        ob = bytes.fromhex(oldh); nb = bytes.fromhex(newh)
-        off = a + delta
-        if bytes(raw[off:off + 4]) != ob:
-            raise RuntimeError(f'{label}: unexpected bytes {bytes(raw[off:off+4]).hex()} at {hex(off)} (kernel_super shifted differently)')
-        raw[off:off + 4] = nb
-    print(f'[*] v11 raw patches applied: vdog anchor={hex(a)}', flush=True)
+    print('[*] v11 raw SMMU CR0 patch applied; vdog patches compiled in ShengUfs.o', flush=True)
 
     # --- rewrite unixnu.toml inside the FAT16 payload (same layout as v11) ---
     fat = raw[FAT_OFF:FAT_OFF + PAYLOAD_SIZE]
@@ -1069,27 +1095,14 @@ def patch_boot_image(boot_dir: Path):
                        ('EFI/UniXNU/Payloads/kernel.macho.trustcache', trust)]:
         if fat_view.read(name) != blob:
             raise RuntimeError('FAT payload differs from files/: ' + name)
-    # Reproduce the v11 raw patches on the clean kernel and require exact FAT match.
+    # Reproduce the raw SMMU CR0 patch on the clean kernel and require exact FAT match.
     ek = bytearray(kernel)
     if ek.count(old_cr0) != 1:
         raise RuntimeError(f'kernel.macho SMMU CR0 count {ek.count(old_cr0)}')
     p0 = ek.find(old_cr0); ek[p0:p0 + 4] = new_cr0
-    if ek.count(old_usb) != 1:
-        raise RuntimeError(f'kernel.macho Vdog USB count {ek.count(old_usb)}')
-    ae = ek.find(old_usb); ek[ae:ae + 8] = new_usb
-    for delta, oldh, newh, label in [
-        (0x4d4, '60f70736', '1f2003d5', 'Vdog hold ready'),
-        (0x21c, 'c3080054', '1f2003d5', 'Vdog long range'),
-        (-0x2984, '68050054', '2b000014', 'Vdog deadline cap'),
-        (-0x2618, 'e30a0054', '1f2003d5', 'Vdog hold precheck'),
-    ]:
-        ob = bytes.fromhex(oldh); nb = bytes.fromhex(newh); off = ae + delta
-        if bytes(ek[off:off + 4]) != ob:
-            raise RuntimeError(f'{label}: unexpected kernel bytes {bytes(ek[off:off+4]).hex()}')
-        ek[off:off + 4] = nb
     fat_kernel = fat_view.read('EFI/UniXNU/Payloads/kernel.macho')
     if fat_kernel != bytes(ek):
-        raise RuntimeError('FAT kernel differs from clean kernel + v11 patches')
+        raise RuntimeError('FAT kernel differs from clean kernel + CR0 patch')
     # Session binds the exact patched kernel now living in the FAT image.
     identity = bytes(ek) + template.encode() + adt + hashlib.sha256(trust).digest()
     for blob in (fd, loader, data):
@@ -1179,7 +1192,7 @@ def patch_boot_image(boot_dir: Path):
         'data_packed_bytes': len(data),
         'data_packed_sha256': hashlib.sha256(data).hexdigest(),
         'data_expanded_bytes': DATA_BYTES,
-        'raw_patches': 'touch CR0 + 5 watchdog v11 patches (anchor-relative)',
+        'raw_patches': 'touch SMMU CR0; watchdog v11 fixes compiled into ShengUfs source',
         'toml': 'v11 T1/T2/T3 + sdp=2 edw=1 edi=1 edb=1',
         'hardware_tested': False,
     }
