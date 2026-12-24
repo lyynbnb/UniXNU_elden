@@ -109,6 +109,11 @@ def main():
  run(cmd,'native-link',out)
  if sha(a.original_kernelcache)!=bp['original_sha256']:raise ValueError('Original kernelcache differs')
  plan=json.loads((ROOT/'profiles/v91/image-build/plan.json').read_text())['prelink']
+ # Plain GUI baseline (link_current_kernel.py --variant gui) prelinks the added
+ # IONetworkingFamily component as an extra root. Retain that root here so the
+ # GPU kernel carries the same original Apple executable set as the baseline.
+ networking=json.loads((ROOT/'profiles/v108-network-family/plan.json').read_text())
+ plan['roots']=list(plan['roots'])+[networking['added_component']]
  cmd=[sys.executable,a.base/'prelink-tool/emit_prelink.py','--kernel',out/'native.macho','--prelinked',a.original_kernelcache,
       '--slide='+str(bp['slide']),'--output',out/'kernel.macho']
  for name in plan['roots']:cmd+=['--root',name]

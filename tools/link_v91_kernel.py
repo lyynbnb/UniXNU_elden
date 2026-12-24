@@ -37,7 +37,10 @@ def verify_original_executables(path,report,expected):
         start,_,offset=matches[0];body=data[offset+address-start:offset+address-start+size]
         if extent['module'] in actual:raise RuntimeError('Unexpected split original executable extent')
         actual[extent['module']]=hashlib.sha256(body).hexdigest()
-    if actual!=expected:raise RuntimeError('Actual original Apple executable bytes differ')
+    if actual!=expected:
+        missing=sorted(set(expected)-set(actual));extra=sorted(set(actual)-set(expected))
+        changed=sorted(k for k in set(actual)&set(expected) if actual[k]!=expected[k])
+        raise RuntimeError('Actual original Apple executable bytes differ: missing='+','.join(missing)+' extra='+','.join(extra)+' changed='+','.join(changed))
     return len(actual)
 def main():
     p=argparse.ArgumentParser(description=__doc__)
