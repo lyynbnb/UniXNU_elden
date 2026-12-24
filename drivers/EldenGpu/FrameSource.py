@@ -101,7 +101,7 @@ def display(raw):
     s=once(s,'bool native_legacy_gpu_offer(void *,IOMemoryDescriptor *,uint64_t,uint32_t,uint32_t) {return false;}',
            'bool native_legacy_gpu_offer(void *d,IOMemoryDescriptor *m,uint64_t stride,uint32_t w,uint32_t h,uint32_t f) {\n'
            '    static unsigned offers=0;\n'
-           '    if(offers<4){offers++;report("\\nELDEN_DISPLAY gpu_offer=%u format=%u stride=%llu %ux%u bytes=%llu\\n",offers,f,(unsigned long long)stride,w,h,(unsigned long long)(m?m->getLength():0));}\n'
+           '    if(offers<4){offers++;report("\\nELDEN_DISPLAY gpu_offer=%u format=%u stride=%llu %ux%u\\n",offers,f,(unsigned long long)stride,w,h);}\n'
            '    return elden_gpu_frame_offer(d,m,stride,w,h,f);\n'
            '}')
     # Elden frame diagnostics (native_elden_frame_diag, owned by FrameBridge.cpp): the display's fallback reports and CPU copy timing
