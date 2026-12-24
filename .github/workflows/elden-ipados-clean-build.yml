@@ -545,7 +545,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: out/clean-gui/post110g/data
-          key: elden-seed110g-v2
+          key: elden-seed206g-v1
 
       - name: Backup restored 110G seed cache
         if: ${{ inputs.variant == 'gui' && steps.seedcache.outputs.cache-hit == 'true' }}
@@ -647,7 +647,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: out/clean-gui/post110g/data
-          key: elden-seed110g-v2
+          key: elden-seed206g-v1
 
       - name: Verify outputs and write job summary
         env:

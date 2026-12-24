@@ -33,7 +33,7 @@ static const EldenPinnedState *eldenFindPinned(const NativeUfsBlock *owner) {
 static bool eldenPinRootWindow(const NativeUfsBlock *owner,const char *name,
                                uint64_t absolute,uint64_t bytes,char uuid[37]) {
   const int index=eldenRootPinIndex(name,bytes);
-  if(index<0||gRootLun!=0||strcmp(UFS_ROOT_PARTITION,"ipados")||!gStoreGeometry.valid||
+  if(index<0||gRootLun!=0||strcmp(UFS_ROOT_PARTITION,"super")||!gStoreGeometry.valid||
      (absolute&4095)||absolute<gStoreGeometry.first*4096ULL||
      absolute>(gStoreGeometry.last+1)*4096ULL||bytes>(gStoreGeometry.last+1)*4096ULL-absolute)return false;
   if(!__sync_bool_compare_and_swap(&gEldenPinBusy,0,1))return false;

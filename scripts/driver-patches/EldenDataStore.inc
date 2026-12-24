@@ -10,25 +10,19 @@ extern "C" void elden_usb_log_putc(char);
 static void eldenDataLog(const char *s){while(*s)elden_usb_log_putc(*s++);}
 static IOLock *gEldenDataWriteLock;
 static bool eldenDataValidate(void){
-    if(!gHost.ready||gHost.poisoned||gRootLun!=0||strcmp(UFS_ROOT_PARTITION,"ipados")||
+    if(!gHost.ready||gHost.poisoned||gRootLun!=0||strcmp(UFS_ROOT_PARTITION,"super")||
        !gStoreGeometry.valid||gLuns[0].blockBytes!=4096)return false;
     uint8_t *memory=static_cast<uint8_t *>(IOMalloc(40960));if(!memory)return false;
-    bool ok=false;EldenDataGptHeader primary={},backup={};
+    bool ok=false;EldenDataGptHeader primary={},backup={};uint64_t dataFirst=0,dataLast=0;
     if(hostRead4k(0,1,1,memory)!=kIOReturnSuccess||
        elden_data_gpt_header(memory,4096,gRootLunLast,false,&primary))goto done;
     if(hostRead4k(0,gRootLunLast,1,memory+4096)!=kIOReturnSuccess||
        elden_data_gpt_header(memory+4096,4096,gRootLunLast,true,&backup))goto done;
     if(hostRead4k(0,primary.entries,(primary.count*128+4095)/4096,memory+8192)!=kIOReturnSuccess||
        hostRead4k(0,backup.entries,(backup.count*128+4095)/4096,memory+24576)!=kIOReturnSuccess||
-       elden_data_gpt_pair(&primary,memory+8192,primary.count*128,&backup,memory+24576,backup.count*128))goto done;
-    if(hostRead4k(0,ELDEN_DATA_FIRST,1,memory)!=kIOReturnSuccess)goto done;
-    {
-        SHA256_CTX hash;uint8_t digest[32];SHA256_Init(&hash);SHA256_Update(&hash,memory,4096);SHA256_Final(digest,&hash);
-        static const uint8_t expected[32]={0x66,0x84,0xc6,0x52,0xb8,0x5e,0xca,0xa8,0x07,0x69,0xc8,0xec,0x37,0xeb,0x5c,0x4c,
-            0xec,0x51,0x00,0x85,0x1b,0x59,0x2a,0x55,0xe5,0xf2,0x07,0x78,0x97,0x62,0x1e,0xab};
-        if(memcmp(digest,expected,32))goto done;
-    }
-    if(elden_data_layout(&gEldenDataLayout,gStoreGeometry.first,gStoreGeometry.last,gStoreGeometry.imageBytes))goto done;
+       elden_data_gpt_pair(&primary,memory+8192,primary.count*128,&backup,memory+24576,backup.count*128,
+           &dataFirst,&dataLast))goto done;
+    if(elden_data_layout(&gEldenDataLayout,dataFirst,dataLast,0))goto done;
     ok=true;
 done:
     IOFree(memory,40960);return ok;

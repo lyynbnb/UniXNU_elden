@@ -30,7 +30,7 @@ ROOT = Path.cwd().resolve()
 OUT = ROOT / 'out' / 'clean-gui'
 POST = OUT / 'post110g'
 INPUTS = ROOT / 'inputs'
-DATA_SIZE_MIB = 112640  # 110 GiB
+DATA_SIZE_MIB = 210944  # 206 GiB (uses 97.5% of 211.4 GiB userdata)
 DATA_BYTES = DATA_SIZE_MIB << 20
 TMPL_SESSION = '7f5f62b3ee60547a'  # v11 debug session placeholder
 
@@ -113,7 +113,7 @@ def patch_files():
     t = p.read_text()
     old111 = ("if (magic,version,block_size,total)!=(b'DBRDISK1',1,4096,536870912) or not 1<=count<=65536:"
               "raise ValueError('Invalid packed Data header')")
-    new111 = ("if (magic,version,block_size)!=(b'DBRDISK1',1,4096) or total not in (536870912,118111600640) "
+    new111 = ("if (magic,version,block_size)!=(b'DBRDISK1',1,4096) or total not in (536870912,221190815744) "
               "or not 1<=count<=65536:raise ValueError('Invalid packed Data header')")
     t = once(t, old111, new111, 'verify_v91_assets DBRDISK1 header')
     p.write_text(t, newline='\n')
@@ -218,7 +218,7 @@ def patch_files():
     t = p.read_text()
     t = once(t,
         "p=argparse.ArgumentParser(description=__doc__);p.add_argument('--os-image',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args()",
-        "p=argparse.ArgumentParser(description=__doc__);p.add_argument('--os-image',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--size-mib',type=int,default=512,choices=(512,2048,112640));a=p.parse_args()",
+        "p=argparse.ArgumentParser(description=__doc__);p.add_argument('--os-image',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--size-mib',type=int,default=512,choices=(512,2048,210944));a=p.parse_args()",
         'seed argparse')
     t = once(t, "if out.exists() or str(source).startswith('/dev/'):raise RuntimeError('Use an original OS image and a new output directory')",
         "if out.exists() or str(source).startswith('/dev/'):raise RuntimeError('Use an original OS image and a new output directory')\n    size_bytes=a.size_mib<<20",
@@ -496,6 +496,13 @@ def build_ufs():
         raise RuntimeError(f'ShengUfs current unit missing: {sorted(units)}')
     row = units['ShengUfs']
     cmd = list(row['command'])
+    # This 256 GiB board roots from Android `super`, not the author's 1 TB
+    # machine's `ipados` GPT partition. Override the pinned compile flag.
+    root_repl = {'UFS_ROOT_PARTITION="ipados"': 'UFS_ROOT_PARTITION="super"',
+                 '-DUFS_ROOT_PARTITION="ipados"': '-DUFS_ROOT_PARTITION="super"'}
+    cmd = [root_repl.get(a, a) for a in cmd]
+    if not any('UFS_ROOT_PARTITION="super"' in a for a in cmd):
+        raise RuntimeError('ShengUfs compile command lacks UFS_ROOT_PARTITION override')
     ov = overlay_for(cmd)
     src_dir = POST / 'ufs_src'
     if src_dir.exists(): shutil.rmtree(src_dir)
@@ -525,12 +532,21 @@ def build_ufs():
         shutil.copyfile(source, src_dir / name)
     print(f'[*] staged {len(found)} gui ShengUfs provider files from units overlay; '
           f'EldenSdamRecovery.inc sha={sha(src_dir / "EldenSdamRecovery.inc")[:16]}', flush=True)
+    # Keep the gui unit's pinned provider copies; add Data Store .inc files
+    # the provider folder does not carry.
     for f in (ROOT / 'scripts/driver-patches').iterdir():
-        # Keep the gui unit's pinned provider copy when present (notably the
-        # v93 EldenSdamRecovery.inc); add Data Store .inc files the provider
-        # folder does not carry.
         if f.is_file() and not (src_dir / f.name).exists():
             shutil.copyfile(f, src_dir / f.name)
+    # 256 GiB board roots from super, not the author's 1 TB ipados partition.
+    pinned_inc = src_dir / 'EldenPinnedRootXnu.inc'
+    if pinned_inc.is_file():
+        pt = pinned_inc.read_text()
+        if 'strcmp(UFS_ROOT_PARTITION,"ipados")' in pt:
+            pt = once(pt, 'strcmp(UFS_ROOT_PARTITION,"ipados")',
+                      'strcmp(UFS_ROOT_PARTITION,"super")', 'pinned root partition gate')
+        elif 'strcmp(UFS_ROOT_PARTITION,"super")' not in pt:
+            raise RuntimeError('EldenPinnedRootXnu.inc lacks partition gate')
+        pinned_inc.write_text(pt, newline='\n')
     if b'elden_smp_framebuffer_ready' not in (src_dir / 'EldenSdamRecovery.inc').read_bytes():
         raise RuntimeError('gui UFS source lacks elden_smp_framebuffer_ready')
     run([sys.executable, ROOT / 'scripts/patch-elden-data-store.py', '--ufs', src_dir], cwd=ROOT)
@@ -538,10 +554,10 @@ def build_ufs():
     # 110G guard in EldenSdamRecovery.inc
     p = src_dir / 'EldenSdamRecovery.inc'; t = p.read_text()
     t = once(t, 'bool dataQualified=native_owner_data_seed_size==536870912ULL&&native_data_persist_state==0;',
-        'bool dataQualified=(native_owner_data_seed_size==536870912ULL||native_owner_data_seed_size==2147483648ULL||native_owner_data_seed_size==118111600640ULL)&&native_data_persist_state==0;',
+        'bool dataQualified=(native_owner_data_seed_size==536870912ULL||native_owner_data_seed_size==2147483648ULL||native_owner_data_seed_size==221190815744ULL)&&native_data_persist_state==0;',
         'sdam rpc guard')
     t = once(t, '  // Deliberately unavailable to the unqualified persistent-Data branch.\n  return native_data_persist_state==0&&native_owner_data_seed_size==536870912ULL&&\n    native_owner_cache_status==0&&native_owner_data_status==0&&elden_recovery_armed();',
-        '  bool dataQualified=native_data_persist_state==0&&(native_owner_data_seed_size==536870912ULL||native_owner_data_seed_size==2147483648ULL||native_owner_data_seed_size==118111600640ULL);\n#if defined(ELDEN_DATA_STORE) && ELDEN_DATA_STORE\n  dataQualified=dataQualified||elden_data_rpc_ready();\n#endif\n  return dataQualified&&native_owner_cache_status==0&&native_owner_data_status==0&&elden_recovery_armed();',
+        '  bool dataQualified=native_data_persist_state==0&&(native_owner_data_seed_size==536870912ULL||native_owner_data_seed_size==2147483648ULL||native_owner_data_seed_size==221190815744ULL);\n#if defined(ELDEN_DATA_STORE) && ELDEN_DATA_STORE\n  dataQualified=dataQualified||elden_data_rpc_ready();\n#endif\n  return dataQualified&&native_owner_cache_status==0&&native_owner_data_status==0&&elden_recovery_armed();',
         'sdam deadline guard')
     # EldenDataStore.inc is included after this file in NativeUfs.cpp; declare
     # the weak RPC readiness hook before our persistent-Data branch calls it.
@@ -623,6 +639,49 @@ static int eldenDataStoreSync(void){
     return ok;
 }'''
     t = once(t, old_write, new_write, 'serialized Data writes and sync')
+    old_validate = '''static bool eldenDataValidate(void){
+    if(!gHost.ready||gHost.poisoned||gRootLun!=0||strcmp(UFS_ROOT_PARTITION,"ipados")||
+       !gStoreGeometry.valid||gLuns[0].blockBytes!=4096)return false;
+    uint8_t *memory=static_cast<uint8_t *>(IOMalloc(40960));if(!memory)return false;
+    bool ok=false;EldenDataGptHeader primary={},backup={};
+    if(hostRead4k(0,1,1,memory)!=kIOReturnSuccess||
+       elden_data_gpt_header(memory,4096,gRootLunLast,false,&primary))goto done;
+    if(hostRead4k(0,gRootLunLast,1,memory+4096)!=kIOReturnSuccess||
+       elden_data_gpt_header(memory+4096,4096,gRootLunLast,true,&backup))goto done;
+    if(hostRead4k(0,primary.entries,(primary.count*128+4095)/4096,memory+8192)!=kIOReturnSuccess||
+       hostRead4k(0,backup.entries,(backup.count*128+4095)/4096,memory+24576)!=kIOReturnSuccess||
+       elden_data_gpt_pair(&primary,memory+8192,primary.count*128,&backup,memory+24576,backup.count*128))goto done;
+    if(hostRead4k(0,ELDEN_DATA_FIRST,1,memory)!=kIOReturnSuccess)goto done;
+    {
+        SHA256_CTX hash;uint8_t digest[32];SHA256_Init(&hash);SHA256_Update(&hash,memory,4096);SHA256_Final(digest,&hash);
+        static const uint8_t expected[32]={0x66,0x84,0xc6,0x52,0xb8,0x5e,0xca,0xa8,0x07,0x69,0xc8,0xec,0x37,0xeb,0x5c,0x4c,
+            0xec,0x51,0x00,0x85,0x1b,0x59,0x2a,0x55,0xe5,0xf2,0x07,0x78,0x97,0x62,0x1e,0xab};
+        if(memcmp(digest,expected,32))goto done;
+    }
+    if(elden_data_layout(&gEldenDataLayout,gStoreGeometry.first,gStoreGeometry.last,gStoreGeometry.imageBytes))goto done;
+    ok=true;
+done:
+    IOFree(memory,40960);return ok;
+}'''
+    new_validate = '''static bool eldenDataValidate(void){
+    if(!gHost.ready||gHost.poisoned||gRootLun!=0||strcmp(UFS_ROOT_PARTITION,"super")||
+       !gStoreGeometry.valid||gLuns[0].blockBytes!=4096)return false;
+    uint8_t *memory=static_cast<uint8_t *>(IOMalloc(40960));if(!memory)return false;
+    bool ok=false;EldenDataGptHeader primary={},backup={};uint64_t dataFirst=0,dataLast=0;
+    if(hostRead4k(0,1,1,memory)!=kIOReturnSuccess||
+       elden_data_gpt_header(memory,4096,gRootLunLast,false,&primary))goto done;
+    if(hostRead4k(0,gRootLunLast,1,memory+4096)!=kIOReturnSuccess||
+       elden_data_gpt_header(memory+4096,4096,gRootLunLast,true,&backup))goto done;
+    if(hostRead4k(0,primary.entries,(primary.count*128+4095)/4096,memory+8192)!=kIOReturnSuccess||
+       hostRead4k(0,backup.entries,(backup.count*128+4095)/4096,memory+24576)!=kIOReturnSuccess||
+       elden_data_gpt_pair(&primary,memory+8192,primary.count*128,&backup,memory+24576,backup.count*128,
+           &dataFirst,&dataLast))goto done;
+    if(elden_data_layout(&gEldenDataLayout,dataFirst,dataLast,0))goto done;
+    ok=true;
+done:
+    IOFree(memory,40960);return ok;
+}'''
+    t = once(t, old_validate, new_validate, '256 GiB userdata Data pool validation')
     p.write_text(t, newline='\n')
 
     # sdp=2 alias in NativeUfs.cpp storeMode()
@@ -775,12 +834,12 @@ def build_keyevents():
     if not find(ov['roots']) or not src or not src.is_file():
         raise RuntimeError('EldenKeyEventsGlue.cpp source missing in native overlay')
     t = src.read_text()
-    sizes = '(native_owner_data_seed_size==536870912ULL||native_owner_data_seed_size==2147483648ULL||native_owner_data_seed_size==118111600640ULL)'
+    sizes = '(native_owner_data_seed_size==536870912ULL||native_owner_data_seed_size==2147483648ULL||native_owner_data_seed_size==221190815744ULL)'
     t = once(t, 'native_owner_data_seed_size==536870912ULL && native_data_persist_state==0;',
         sizes + ' && (native_data_persist_state==0 || native_data_persist_state==2 || native_data_persist_state==3);',
         'keyevents state qualification')
     t = once(t, 'native_owner_data_seed_size!=536870912ULL ||\n       native_data_persist_state!=0 || !elden_recovery_armed())',
-        '!(native_owner_data_seed_size==536870912ULL||native_owner_data_seed_size==2147483648ULL||native_owner_data_seed_size==118111600640ULL) ||\n       (native_data_persist_state!=0 && native_data_persist_state!=2 && native_data_persist_state!=3) || !elden_recovery_armed())',
+        '!(native_owner_data_seed_size==536870912ULL||native_owner_data_seed_size==2147483648ULL||native_owner_data_seed_size==221190815744ULL) ||\n       (native_data_persist_state!=0 && native_data_persist_state!=2 && native_data_persist_state!=3) || !elden_recovery_armed())',
         'keyevents worker qualification')
     out_src = src_dir / 'EldenKeyEventsGlue.cpp'; out_src.write_text(t, newline='\n')
     ov2 = json.loads(json.dumps(ov)); hits = patch_overlay(ov2, {'EldenKeyEventsGlue.cpp': out_src})
@@ -835,7 +894,7 @@ def build_kern_exec():
     if 'EldenWatchdogPolicy.inc' in repl:
         p = repl['EldenWatchdogPolicy.inc']; t = p.read_text()
         t = once(t, 'native_owner_data_seed_size != UINT64_C(536870912))',
-            'native_owner_data_seed_size != UINT64_C(536870912) && native_owner_data_seed_size != UINT64_C(2147483648) && native_owner_data_seed_size != UINT64_C(118111600640))',
+            'native_owner_data_seed_size != UINT64_C(536870912) && native_owner_data_seed_size != UINT64_C(2147483648) && native_owner_data_seed_size != UINT64_C(221190815744))',
             'watchdog seed size')
         t = once(t, '#include <sys/stat.h>\n',
             '#include <sys/stat.h>\nextern volatile uint32_t native_data_persist_state;\n',
@@ -854,7 +913,7 @@ def build_kern_exec():
     # IconCpu: allow 110G seed and reuse files on persistent Data
     p = repl['EldenIconCpuStage.inc']; t = p.read_text()
     t = once(t, 'native_owner_data_seed_size!=UINT64_C(536870912))',
-        'native_owner_data_seed_size!=UINT64_C(536870912) && native_owner_data_seed_size!=UINT64_C(118111600640))',
+        'native_owner_data_seed_size!=UINT64_C(536870912) && native_owner_data_seed_size!=UINT64_C(221190815744))',
         'iconcpu seed size')
     old_mkdir = '    if (error && (error!=EEXIST || fresh)) return error;'
     t = once(t, old_mkdir, '    if (error==EEXIST) { extern volatile uint32_t native_data_persist_state; if (native_data_persist_state==2) error=0; }\n' + old_mkdir, 'iconcpu mkdir EEXIST')
@@ -865,7 +924,7 @@ def build_kern_exec():
         p = repl['EldenBtRuntime.inc']; t = p.read_text()
         old = 'native_owner_data_seed_size!=UINT64_C(536870912)'
         if old in t:
-            t = t.replace(old, '(native_owner_data_seed_size!=UINT64_C(536870912) && native_owner_data_seed_size!=UINT64_C(118111600640))')
+            t = t.replace(old, '(native_owner_data_seed_size!=UINT64_C(536870912) && native_owner_data_seed_size!=UINT64_C(221190815744))')
             lines = []
             for line in t.splitlines(keepends=True):
                 lines.append(line)

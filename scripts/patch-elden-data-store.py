@@ -221,11 +221,11 @@ def patch_overlay(folder):
     new=old+'''
 #if defined(ELDEN_DATA_STORE) && ELDEN_DATA_STORE
     // A kernel/seed update must never turn an existing Data store into a fresh
-    // one. Only a wholly zero blank header plus explicit reviewed initialization
-    // can be initialized; damaged, foreign and stale headers are preserved.
+    // one. Blank/foreign blocks (Android userdata) may be initialized only
+    // with the explicit reviewed edi/edb boot flags; damaged or stale
+    // SHNGDATA headers are preserved.
     if (header != 0) {
-      unsigned nonzero=0;for(unsigned i=0;i<kBlock;i++)nonzero|=block[i];
-      if(header!=1 || nonzero)return Open::Failed;
+      if(header!=1)return Open::Failed;
       if(!ro) {
         extern "C" int native_ufs_store_initialize_allowed(void) __attribute__((weak_import));
         if(!native_ufs_store_initialize_allowed || !native_ufs_store_initialize_allowed())return Open::Failed;

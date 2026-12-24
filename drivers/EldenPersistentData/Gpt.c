@@ -22,7 +22,8 @@ int elden_data_gpt_header(const uint8_t *p,size_t n,uint64_t last_lba,bool backu
     *out=h;return 0;
 }
 int elden_data_gpt_pair(const EldenDataGptHeader *p,const uint8_t *a,size_t an,
-                        const EldenDataGptHeader *q,const uint8_t *b,size_t bn){
+                        const EldenDataGptHeader *q,const uint8_t *b,size_t bn,
+                        uint64_t *target_first,uint64_t *target_last){
     if(!p||!q||!a||!b||p->current!=q->backup||p->backup!=q->current||p->first!=q->first||p->last!=q->last||
        p->count!=q->count||p->entries_crc!=q->entries_crc||memcmp(p->disk,q->disk,16))return EldenDataGptPair;
     size_t bytes=(size_t)p->count*128;if(an<bytes||bn<bytes||memcmp(a,b,bytes)||crc(a,bytes,false)!=p->entries_crc)return EldenDataGptEntries;
@@ -36,12 +37,11 @@ int elden_data_gpt_pair(const EldenDataGptHeader *p,const uint8_t *a,size_t an,
             uint64_t ffirst=le64(f+32),flast=le64(f+40);
             if((first<=flast&&ffirst<=last)||!memcmp(e+16,f+16,16))return EldenDataGptEntries;
         }
-        static const uint8_t name[12]={'i',0,'p',0,'a',0,'d',0,'o',0,'s',0};
-        if(!memcmp(e+56,name,sizeof(name))&&e[68]==0&&e[69]==0){
-            static const uint8_t type[16]={0xef,0x57,0x34,0x7c,0,0,0xaa,0x11,0xaa,0x11,0,0x30,0x65,0x43,0xec,0xac};
-            if(++targets>1||first!=ELDEN_DATA_FIRST||last!=ELDEN_DATA_LAST||le64(e+48)||
-               memcmp(e,type,16)||memcmp(e+16,elden_data_partition_guid,16))return EldenDataGptTarget;
-            for(unsigned k=68;k<128;k++)if(e[k])return EldenDataGptTarget;
+        static const uint8_t name[16]={'u',0,'s',0,'e',0,'r',0,'d',0,'a',0,'t',0,'a',0};
+        if(!memcmp(e+56,name,sizeof(name))){
+            if(++targets>1||!target_first||!target_last)return EldenDataGptTarget;
+            for(unsigned k=72;k<128;k++)if(e[k])return EldenDataGptTarget;
+            *target_first=first;*target_last=last;
         }
     }
     return targets==1?0:EldenDataGptTarget;
