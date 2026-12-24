@@ -159,22 +159,53 @@ def compile_cmd(cmd, obj, extra=None):
 
 
 def prepare_meta_cwd(dest: Path, ov) -> Path:
+    """Rebuild the unit's working directory from the overlay's virtual file table.
+
+    The pinned ShengUfs compile runs with cwd .../units/working/ShengUfs, where
+    the build provided not only meta_features.h but also iokitcpp.h, crypto.h,
+    DriverKit/*.h and the other generated headers.  Copy every virtual entry
+    below that directory so -include meta_features.h and <iokitcpp.h> resolve
+    exactly as they did for the clean baseline compile.
+    """
     dest.mkdir(parents=True, exist_ok=True)
-    found = None
+    entries = []
+    prefix = None
     def walk(nodes):
-        nonlocal found
+        nonlocal prefix
         for n in nodes:
-            if n.get('type') == 'file' and Path(str(n.get('name', ''))).name == 'meta_features.h':
-                ec = Path(str(n.get('external-contents', '')))
-                if ec.is_file():
-                    found = ec
-                    return
+            if n.get('type') == 'file':
+                name = str(n.get('name', ''))
+                ec = str(n.get('external-contents', ''))
+                entries.append((name, ec))
+                if name.endswith('/units/working/ShengUfs/meta_features.h'):
+                    prefix = name[:-len('meta_features.h')]
             if 'contents' in n:
                 walk(n['contents'])
     walk(ov['roots'])
-    if found is None:
-        raise RuntimeError('meta_features.h not found in overlay')
-    (dest / 'meta_features.h').write_bytes(found.read_bytes())
+    copied = 0
+    if prefix:
+        for name, ec in entries:
+            if not name.startswith(prefix):
+                continue
+            rel = name[len(prefix):]
+            src = Path(ec)
+            if not src.is_file():
+                continue
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(src.read_bytes())
+            copied += 1
+    if not (dest / 'meta_features.h').is_file():
+        # Fallback for older overlays: at least supply meta_features.h itself.
+        for name, ec in entries:
+            if Path(name).name == 'meta_features.h' and Path(ec).is_file():
+                (dest / 'meta_features.h').write_bytes(Path(ec).read_bytes())
+                copied = max(copied, 1)
+                break
+    if not (dest / 'meta_features.h').is_file():
+        raise RuntimeError('meta_features.h not found in overlay working directory')
+    if copied < 2:
+        raise RuntimeError(f'overlay working directory only supplied {copied} file(s)')
     return dest
 
 
@@ -504,7 +535,7 @@ done:
     ovp.write_text(json.dumps(ov2, indent=1))
     cwd = prepare_meta_cwd(post / 'ufs_cwd', ov2)
     obj = post / 'ShengUfs.o'
-    c = compile_cmd(cmd, obj, ['-DELDEN_DATA_STORE=1',
+    c = compile_cmd(cmd, obj, ['-DELDEN_DATA_STORE=1', '-I', str(cwd),
         '-I', str(src_dir), '-I', str(override_dir / 'drivers'), '-I', str(override_dir / 'package'),
         '-I', str(override_dir / 'drivers/EldenPersistentData'),
         '-I', str(ROOT / 'scripts/driver-patches'), '-I', str(ROOT / 'drivers'), '-I', str(ROOT / 'package'),
