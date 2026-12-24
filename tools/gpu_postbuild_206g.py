@@ -253,6 +253,42 @@ def prepare_job_cwd(dest: Path, ov, source_basename: str) -> Path:
     print(f'[*] rebuilt native cwd for {source_basename}: {len(rels)} files from {prefix}', flush=True)
     return dest
 
+def native_capture_cwd(base: Path, source_basename: str) -> Path | None:
+    """Return the replay build's existing working directory for a native job.
+
+    This mirrors storage_medium_build.py: native/build/project already contains
+    the replayed tree (including the DEVELOPMENT meta_features.h and sibling
+    headers) for the original compile directory.
+    """
+    cap_path = base / 'native/capture.json'
+    if not cap_path.is_file():
+        return None
+    cap = json.loads(cap_path.read_text())
+    vr = json.loads((ROOT / 'profiles/v91/native-build/plan.json').read_text())['virtual_root'].rstrip('/')
+    hits = [j for j in cap.get('jobs', []) if str(j.get('file', '')).endswith('/' + source_basename)]
+    for j in hits:
+        d = str(j.get('directory', '') or '').rstrip('/')
+        if not d:
+            continue
+        rel = None
+        if d.startswith(vr + '/'):
+            rel = d[len(vr) + 1:]
+        else:
+            # Some records retain the pre-virtual-root spelling.
+            for token in ('/research/', '/records/'):
+                if token in d:
+                    rel = 'records/' + d.split(token, 1)[1]
+                    break
+        if not rel:
+            continue
+        if rel.startswith('research/'):
+            rel = 'records/' + rel[len('research/'):]
+        cwd = base / 'native/build/project' / rel
+        if cwd.is_dir():
+            print(f'[*] using existing native cwd for {source_basename}: {cwd}', flush=True)
+            return cwd
+    return None
+
 def load_native_results(base: Path):
     raw = json.loads((base / 'native/build/results.json').read_text())
     if isinstance(raw, dict) and isinstance(raw.get('results'), list):
@@ -685,7 +721,7 @@ def build_ramblock(base: Path, post: Path, dry: bool):
         raise RuntimeError('RamBlock overlay replaced no files')
     ovp = post / 'NativeRamBlock.overlay.json'
     ovp.write_text(json.dumps(ov2, indent=1))
-    cwd = prepare_job_cwd(post / 'ram_cwd', ov2, 'NativeRamBlock.cpp')
+    cwd = native_capture_cwd(base, 'NativeRamBlock.cpp') or prepare_job_cwd(post / 'ram_cwd', ov2, 'NativeRamBlock.cpp')
     obj = post / 'NativeRamBlock.o'
     c = compile_cmd(cmd, obj, ['-DELDEN_DATA_STORE=1', '-I', str(cwd), '-I', str(ROOT / 'drivers/EldenPersistentData')])
     set_cmd_opt(c, '-ivfsoverlay', ovp)
@@ -747,7 +783,7 @@ def build_keyevents(base: Path, post: Path, dry: bool):
         raise RuntimeError('KeyEvents overlay not patched')
     ovp = post / 'EldenKeyEventsGlue.overlay.json'
     ovp.write_text(json.dumps(ov2, indent=1))
-    cwd = prepare_job_cwd(post / 'key_cwd', ov2, 'EldenKeyEventsGlue.cpp')
+    cwd = native_capture_cwd(base, 'EldenKeyEventsGlue.cpp') or prepare_job_cwd(post / 'key_cwd', ov2, 'EldenKeyEventsGlue.cpp')
     obj = post / 'EldenKeyEventsGlue.o'
     c = compile_cmd(cmd, obj, ['-I', str(cwd)])
     set_cmd_opt(c, '-ivfsoverlay', ovp)
