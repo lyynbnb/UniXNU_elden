@@ -203,6 +203,9 @@ def main():
         run(name+'-compile', ['xcrun', 'clang++', '-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
             *san, '-pthread', '-I', out/'derived', out/'derived'/('Test'+name+'.cpp'), '-o', exe])
         run(name+'-test', [exe])
+    if os.environ.get('ELDEN_206G') == '1':
+        run('post206g', tool('gpu_postbuild_206g.py', '--base', base, '--out', out,
+            '--recovery', out/'recovery', '--inputs', args.inputs))
     run('link', tool('link_gpu_kernel.py', '--tree', tree, '--base', base/'ufs-wait-trial',
         '--core', out/'core', '--runtime', out/'runtime', '--recovery', out/'recovery', '--llvm', llvm,
         '--original-kernelcache', inputs['original_kernelcache'], '--output', out/'linked'))

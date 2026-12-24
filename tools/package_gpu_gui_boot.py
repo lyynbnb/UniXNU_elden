@@ -133,6 +133,16 @@ def patch_adt_gpuaddon_ram8g(adt: bytes) -> bytes:
     return res
 
 
+def patch_adt_packed_ramdisk(adt: bytes) -> bytes:
+    """Use DarwinBoot's PackedRAMDisk handoff for the sparse 206 GiB seed."""
+    if adt.count(b'RAMDisk\x00') != 1 or adt.count(b'PackedRAMDisk\x00') != 0:
+        raise ValueError('Unexpected ADT RAMDisk property count')
+    i = adt.find(b'RAMDisk\x00')
+    if struct.unpack_from('<I', adt, i + 32)[0] != 16 or b'memory-map' not in adt[max(0, i - 80):i]:
+        raise ValueError('Unexpected ADT RAMDisk property location')
+    return adt[:i] + b'PackedRAMDisk'.ljust(32, b'\0') + adt[i + 32:]
+
+
 def pad8(data: bytes) -> bytes:
     return data + bytes(-len(data) % 8)
 
@@ -168,7 +178,7 @@ def build_gpuaddon(metal: Path) -> tuple[bytes, dict]:
     return blob, manifest
 
 
-def make_menu(base_args: str, fallback_t1: str, fallback_t2: str, fallback_t3: str) -> tuple[str, dict]:
+def make_menu(base_args: str, fallback_t1: str, fallback_t2: str, fallback_t3: str, data_206g: bool = False) -> tuple[str, dict]:
     # Build the compact touch7-equivalent token set from the clean baseline's
     # basic-off args (same recipe that produced the known-good v7 boot image).
     spic = ' elden-touch=7 elden-touch-hid=1 elden-touch-helper=1 elden-touch-id-base=1'
@@ -196,10 +206,30 @@ def make_menu(base_args: str, fallback_t1: str, fallback_t2: str, fallback_t3: s
         if t.startswith(('elden-gpu=', 'elden-gpu', 'sheng-gpu-addon')):
             continue
         gpu_tokens.append(t)
-    gpu_tokens += ['elden-gpu=1', 'elden-gpu-hz=1050000000', 'sheng-gpu-addon=1']
+    gpu_tokens += ['sheng-early-retire=0', 'elden-gpu=1', 'elden-gpu-hz=1050000000', 'sheng-gpu-addon=1']
+    if data_206g:
+        # Keep the GPU entry under the 1023-byte boot-arg cap: the two verbose
+        # battery-profile tokens are dropped only from the GPU entry, while the
+        # CPU fallbacks retain them; every entry gets the 206 GiB Data tokens.
+        gpu_tokens = [x for x in gpu_tokens if x not in ('elden-battery-profile=1', 'elden-battery-current=-1')]
+        for tok in ('sdp=2', 'edw=1', 'edi=1', 'edb=1'):
+            if tok not in gpu_tokens:
+                gpu_tokens.append(tok)
+        def add_206(tokens):
+            out = list(tokens)
+            for tok in ('sdp=2', 'edw=1', 'edi=1', 'edb=1'):
+                if tok not in out:
+                    out.append(tok)
+            return out
+        fallback_t1 = ' '.join(add_206(fallback_t1.split()))
+        fallback_t2 = ' '.join(add_206(fallback_t2.split()))
+        fallback_t3 = ' '.join(add_206(fallback_t3.split()))
     gpu_args = ' '.join(gpu_tokens)
-    assert len(gpu_args.encode()) <= 1023, len(gpu_args.encode())
-    assert len(fallback_t1.encode()) <= 1023
+    if len(gpu_args.encode()) > 1023:
+        raise RuntimeError(f'GPU boot args overflow: {len(gpu_args.encode())} bytes')
+    for nm, val in [('fallback_t1', fallback_t1), ('fallback_t2', fallback_t2), ('fallback_t3', fallback_t3), ('base_args', base_args)]:
+        if len(val.encode()) > 1023:
+            raise RuntimeError(f'{nm} boot args overflow: {len(val.encode())} bytes')
 
     def entry(eid, title, args):
         return '[[entry]]\nid = "%s"\ntitle = "%s"\ntype = "xnu"\npath = "Payloads/kernel.macho"\ninitrd = "Payloads/data.packed"\nargs = %s\n' % (
@@ -221,6 +251,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for key in ('boot-image', 'gpu', 'inputs', 'output'):
         p.add_argument('--' + key, type=Path, required=True)
+    p.add_argument('--data-206g', type=Path, help='206 GiB packed Data seed (data.packed)')
     a = p.parse_args()
     boot_image, gpu, out = a.boot_image.resolve(), a.gpu.resolve(), a.output.resolve()
     inputs = json.loads(a.inputs.read_text())
@@ -267,6 +298,12 @@ def main():
     base_toml = fat.read('EFI/UniXNU/unixnu.toml').decode('utf-8')
     loader = fat.read('EFI/UniXNU/EldenPayloadLoader.efi')
     data = fat.read('EFI/UniXNU/Payloads/data.packed')
+    data_206g = False
+    if a.data_206g is not None:
+        data = a.data_206g.read_bytes()
+        if len(data) != 1183872 or sha_bytes(data) != '02cd2508b9ec6949ddcfdce220ab7989a36786482f39955ac9004e5b2e71c955':
+            raise ValueError(f'Unexpected 206 GiB data seed: bytes={len(data)} sha256={sha_bytes(data)}')
+        data_206g = True
 
     # Baseline menu entries provide the exact v91 default args for this kernel;
     # fall back to v7's known-good tokens if the baseline menu is shaped differently.
@@ -282,9 +319,11 @@ def main():
     # Stage7/v7 compact fallbacks: build touch-only variants from basic-off if present.
     fallback_t2 = by_id.get('touch-batt', {}).get('args') or fallback_t1
     fallback_t3 = by_id.get('basic-off', {}).get('args') or base_args
-    menu_text, menu_info = make_menu(base_args, fallback_t1, fallback_t2, fallback_t3)
+    menu_text, menu_info = make_menu(base_args, fallback_t1, fallback_t2, fallback_t3, data_206g=data_206g)
 
     adt_bytes = patch_adt_gpuaddon_ram8g(base_adt)
+    if data_206g:
+        adt_bytes = patch_adt_packed_ramdisk(adt_bytes)
     tree = adt_walk(adt_bytes)
     assert tree['window'] == 0x200000000, hex(tree['window'])
     assert tree['gpuaddon'] is not None
@@ -376,7 +415,7 @@ def main():
         'boot_asset_source': {'image_sha256': sha_file(boot_image),
                               'shim_sha256': sha_bytes(shim), 'shim_payload_bytes': PAYLOAD_BYTES,
                               'fd_sha256': sha_bytes(fd), 'loader_sha256': sha_bytes(loader),
-                              'data_sha256': sha_bytes(data), 'trust_base_sha256': sha_bytes(base_trust),
+                              'data_sha256': sha_bytes(data), 'data_206g': data_206g, 'trust_base_sha256': sha_bytes(base_trust),
                               'adt_base_sha256': sha_bytes(base_adt)},
         'device_access': False,
         'hardware_qualified': False,

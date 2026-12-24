@@ -16,6 +16,7 @@ permissions:
   actions: read
   contents: read
 env:
+  ELDEN_206G: '1'
   HOMEBREW_NO_AUTO_UPDATE: 1
   HOMEBREW_NO_INSTALL_CLEANUP: 1
   HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
@@ -251,6 +252,12 @@ jobs:
         gh release download stock-inputs --repo "$GITHUB_REPOSITORY" --pattern boot-touch7-signed.img --dir "$RUNNER_TEMP/stock-v7" --clobber
         cp "$RUNNER_TEMP/stock-v7/boot-touch7-signed.img" inputs/boot-v7/boot-touch7-signed.img
         ls -la inputs/signing/stock_boot.img inputs/boot-v7/boot-touch7-signed.img
+    - name: Stage 206 GiB packed Data seed
+      run: |
+        set -euo pipefail
+        gzip -dc config/inputs/elden-data-206g.packed.gz > inputs/data206.packed
+        echo "02cd2508b9ec6949ddcfdce220ab7989a36786482f39955ac9004e5b2e71c955  inputs/data206.packed" | shasum -a 256 -c -
+        ls -la inputs/data206.packed
     - name: Fetch touch firmware, WCN firmware, avbtool and AOSP testkey
       run: |
         set -euo pipefail
@@ -341,6 +348,7 @@ jobs:
         set -euo pipefail
         .venv/bin/python -B tools/package_gpu_gui_boot.py \
           --boot-image inputs/boot-v7/boot-touch7-signed.img \
+          --data-206g inputs/data206.packed \
           --gpu out/gpu \
           --inputs inputs/inputs.json \
           --output out/final
@@ -378,6 +386,7 @@ jobs:
           out/gpu/result.json
           out/gpu/gpu-abi.json
           out/gpu/metal/result.json
+          out/gpu/post206g/result.json
         if-no-files-found: error
         include-hidden-files: true
         retention-days: 30
@@ -398,6 +407,8 @@ jobs:
           out/gpu/entry/*.log
           out/gpu/linked/*.log
           out/gpu/recovery/*.log
+          out/gpu/post206g/*.log
+          out/gpu/post206g/*.overlay.json
           out/gpu/runtime/*.log
           out/gpu/metal/*.log
           out/final/avb.log
