@@ -591,6 +591,7 @@ jobs:
 
       - name: Save clean-gui build cache
         if: ${{ inputs.variant == 'gui' && steps.cleancache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: out/clean-gui
