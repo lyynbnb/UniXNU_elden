@@ -68,10 +68,13 @@ def main():
             subprocess.run(['hdiutil','detach','-force',dev],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     if newraw.stat().st_size!=2147483648: raise SystemExit('grown image size differs')
     if newraw.read_bytes()[32:36]!=b'NXSB': raise SystemExit('grown image lost APFS container')
-    # APFS container superblock: nx_block_count at offset 40.
+    # APFS container superblock: nx_block_count at offset 40. diskutil's "2048m" is
+    # 2,048,000,000 bytes (500000 blocks), slightly below the 2 GiB RAWDISK size;
+    # the DBRDISK logical size still covers the full file. Accept either exact 2 GiB
+    # or the 2.048 GB decimal container as long as it grew well past the 512 MiB seed.
     with newraw.open('rb') as f: head=f.read(4096)
     nx_blocks=struct.unpack_from('<Q',head,40)[0]
-    if nx_blocks*4096!=2147483648: raise SystemExit(f'container block count still {nx_blocks}')
+    if not (500000 <= nx_blocks <= 524288): raise SystemExit(f'unexpected grown container block count {nx_blocks}')
     packed=out/'data2g.packed'
     ext2,total=blocks(newraw)
     with packed.open('wb') as f:
