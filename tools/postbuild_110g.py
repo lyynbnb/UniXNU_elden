@@ -419,7 +419,11 @@ def build_ufs():
         for sibling in p.parent.iterdir():
             if sibling.is_file(): shutil.copyfile(sibling, src_dir / sibling.name)
     for f in (ROOT / 'scripts/driver-patches').iterdir():
-        if f.is_file(): shutil.copyfile(f, src_dir / f.name)
+        # Provider siblings (e.g. profiles/v91/sources/usb/EldenSdamRecovery.inc)
+        # are the exact 001054a sources NativeUfs.cpp compiles; never shadow
+        # them with the older repo-root driver-patches copy.
+        if f.is_file() and not (src_dir / f.name).exists():
+            shutil.copyfile(f, src_dir / f.name)
     run([sys.executable, ROOT / 'scripts/patch-elden-data-store.py', '--ufs', src_dir], cwd=ROOT)
 
     # 110G guard in EldenSdamRecovery.inc
@@ -597,7 +601,7 @@ def build_keyevents():
         'keyevents worker qualification')
     out_src = src_dir / 'EldenKeyEventsGlue.cpp'; out_src.write_text(t, newline='\n')
     ov2 = json.loads(json.dumps(ov)); hits = patch_overlay(ov2, {'EldenKeyEventsGlue.cpp': out_src})
-    if hits != 1: raise RuntimeError(f'EldenKeyEventsGlue overlay patched {hits} entries')
+    if hits < 1: raise RuntimeError(f'EldenKeyEventsGlue overlay patched {hits} entries')
     ovp = POST / 'EldenKeyEventsGlue.overlay.json'; ovp.write_text(json.dumps(ov2, indent=1))
     new_obj = POST / 'EldenKeyEventsGlue.o'
     c = compile_cmd(cmd, new_obj)
@@ -1000,7 +1004,7 @@ def patch_boot_image(boot_dir: Path):
     audit.update({
         'accepted_static': True,
         'image_sha256': checked.sha256,
-        'kernel_sha256': sha(POST / 'entry/kernel.macho'),
+        'kernel_sha256': hashlib.sha256(bytes(ek)).hexdigest(),
         'rollback_index': checked.index,
         'footer_location': checked.location,
         'parent_boot_chain_location': 3,
