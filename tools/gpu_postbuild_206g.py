@@ -937,8 +937,9 @@ def build_kern_exec(base: Path, post: Path, dry: bool):
             cmd.append(a.replace('@VROOT@', str(proj)))
         else:
             cmd.append(remap_path_str(a, base))
-    if '-ivfsoverlay' not in cmd:
-        cmd += ['-ivfsoverlay', str(ovp)]
+    # Do not attach the VFS overlay here: all template paths now point into
+    # the real staged tree. A fallthrough=false overlay also hides clang's
+    # own resource headers (notably stdarg.h) under /Applications/Xcode... .
     # Main 206G adds ELDEN_DATA_STORE=1 to the kern_exec compile.
     if '-DELDEN_DATA_STORE=1' not in cmd:
         cmd.insert(cmd.index('-c') if '-c' in cmd else 1, '-DELDEN_DATA_STORE=1')
