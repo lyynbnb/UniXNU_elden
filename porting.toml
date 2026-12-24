@@ -109,12 +109,12 @@ evidence = [{ kind = "host", reference = "docs/CURRENT-STATUS.md", command = "Re
 id = "gpu"
 status = "planned"
 components = []
-paths = ["docs/**", "config/**", "tools/*gpu*.py", ".github/workflows/elden-gpu-gui-*.yml"]
+paths = ["docs/**", "config/**", "tools/*gpu*.py"]
 inputs = ["Adreno 830 / gen80000.", "GPU firmware, power votes, SMMU and display integration."]
 completion = ["GPU submissions, fences and mapping work.", "A known image renders and Metal presentation is visible."]
 configuration = ["Frozen v91 inputs and explicit experimental v92 separation; see docs/REPRODUCIBILITY.md."]
 procedure = ["Follow docs/PLAN.md and retain identity, fresh power, floor and full SHA admission."]
-findings = ["Reference sources and inactive experimental components are preserved."]
+findings = ["Reference sources and inactive experimental components are preserved.", "Resume builds reuse the cached Rust bridge target/archive only when its translator, manifest, runtime and input hashes match."]
 limits = ["No GPU daily-use qualification."]
 next_action = ["GPU last, after basic peripherals and CPU display are usable."]
 evidence = [{ kind = "host", reference = "docs/CURRENT-STATUS.md", command = "Read frozen source/hardware manifests; no new device operation during maintenance", revision = "c7fae2baaaad4be7406de3691a4e79cc5cc48664", result = "Reference sources and inactive experimental components are preserved. Imported source is a local snapshot based on this revision; see profiles/v91/manifest.json for exact hashes." }]
