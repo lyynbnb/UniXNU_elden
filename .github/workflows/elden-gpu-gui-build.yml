@@ -908,7 +908,13 @@ jobs:
           out/gpu/logs/
           out/gpu/tree/build/dependency-logs/
           out/gpu/tree/build/mesa-tu-ios/meson-logs/
+          out/gpu/maintenance-test/*.log
+          out/gpu/frame-test/*.log
+          out/gpu/runtime-test/*.log
           out/gpu/core/*.log
+          out/gpu/entry/*.log
+          out/gpu/linked/*.log
+          out/gpu/recovery/*.log
           out/gpu/runtime/*.log
           out/gpu/metal/*.log
           out/final/avb.log
