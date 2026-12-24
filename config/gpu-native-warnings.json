@@ -182,6 +182,30 @@
           }
         ],
         "review": "Derived ABI v2 + OPT-E1 + maintenance/gated-publisher source; same reviewed upstream sign-conversion sites shifted by inserted blocks."
+      },
+      {
+        "source_sha256": "7e13907cee78e2521abdd5fa7ea94c03e5b048a935a38b00b3cdc2f15e7d17cc",
+        "sites": [
+          {
+            "file": "NativeGpuTrace.inc",
+            "line": 26,
+            "group": "-Wsign-conversion",
+            "file_sha256": "a40dec1c2b6228b026a0de27cb0a16090c972b2a568ac963445a619f1f99fe57"
+          },
+          {
+            "file": "NativeAdrenoPublish.cpp",
+            "line": 814,
+            "group": "-Wsign-conversion",
+            "file_sha256": "7e13907cee78e2521abdd5fa7ea94c03e5b048a935a38b00b3cdc2f15e7d17cc"
+          },
+          {
+            "file": "NativeAdrenoPublish.cpp",
+            "line": 819,
+            "group": "-Wsign-conversion",
+            "file_sha256": "7e13907cee78e2521abdd5fa7ea94c03e5b048a935a38b00b3cdc2f15e7d17cc"
+          }
+        ],
+        "review": "GPU stream diagnostic: logs the completed gated-publisher report line at each 0x7fff/0x7ffe marker; no new warnings; same reviewed sign-conversion sites."
       }
     ]
   },
