@@ -84,18 +84,18 @@ def main():
         'roots':[{'type':'directory','name':str(gpu),'contents':contents}]},indent=2)+'\n')
     includes=['-ivfsoverlay',vfs,'-I',derived,'-I',gpu,'-I',gpu/'tests','-I',stubs,'-I',kits/'ArmSmmu4K','-I',kits/'AdrenoPM4',
               '-I',kits/'AdrenoFirmware','-I',kits/'Sm8750Platform','-I',DRIVER/'tests']
-    flags=['-std=c++17','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-omit-frame-pointer',
+    flags=['-std=c++17','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-trap=undefined','-fno-omit-frame-pointer',
            '-DNATIVE_ADRENO_HOST_TEST','-include',gpu/'tests/XnuMemoryFixture.h',*includes]
     kits_c=sorted(x for x in (kits/'ArmSmmu4K').glob('ArmSmmu4K*.c') if x.name!='ArmSmmu4KMmio.c')+ \
         [kits/'AdrenoPM4'/'AdrenoPM4.c',kits/'AdrenoPM4'/'AdrenoConstants.c']
     kit_objs=[]
     for i,src in enumerate(kits_c):
         obj=out/('kit%d.o'%i)
-        kc=[*cc,'-std=c11','-O1','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-omit-frame-pointer',
+        kc=[*cc,'-std=c11','-O1','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-trap=undefined','-fno-omit-frame-pointer',
             '-I',kits/'ArmSmmu4K','-I',kits/'AdrenoPM4','-c',src,'-o',obj]
         if run(kc,out/('kit%d.log'%i)):raise SystemExit('Kit compile failed: '+src.name)
         kit_objs.append(obj)
-    env=dict(os.environ);env['ASAN_OPTIONS']=(env.get('ASAN_OPTIONS','')+':detect_leaks=0:handle_abort=1:symbolize=1').lstrip(':')
+    env=dict(os.environ);env['ASAN_OPTIONS']=(env.get('ASAN_OPTIONS','')+':detect_leaks=0:handle_abort=1:symbolize=1').lstrip(':');env['UBSAN_OPTIONS']=(env.get('UBSAN_OPTIONS','')+':halt_on_error=1:print_stacktrace=1').lstrip(':')
     record={'tests':{}}
     wanted=a.test or sorted(TESTS)
     for name in wanted:
