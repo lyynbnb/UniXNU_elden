@@ -27,9 +27,9 @@ args = parser.parse_args()
 SOURCE = args.source.resolve()
 if subprocess.check_output(['git', '-C', str(SOURCE), 'rev-parse', 'HEAD'], text=True).strip() != PIN:
     raise SystemExit('Translator revision differs from the qualified source pin')
-PATCHES = [ROOT / 'drivers/AdrenoMetal/bridge/patches' / name for name in [
-    '0058-main-optimizations-on-development-779eb522.patch',
-    '0064-copies-leave-unreachable-pages-alone.patch']]
+PATCHES = sorted((ROOT / 'drivers/AdrenoMetal/bridge/patches').glob('*.patch'))
+if len(PATCHES) != 26:
+    raise SystemExit('Public AdrenoMetal a4aa33c8 must ship its 26-patch runtime series')
 
 
 def git_tree(*steps):

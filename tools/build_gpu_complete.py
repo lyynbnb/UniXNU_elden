@@ -147,6 +147,15 @@ def main():
         shutil.copytree(args.prepared/'tree', tree)
         shutil.copytree(args.prepared/'opps', out/'opps')
         shutil.copytree(args.prepared/'firmware', out/'firmware')
+        # The prepared tree predates the public AdrenoMetal a830-sm8750 pin switch.
+        # Overlay only the translator metadata/builder and its lock relation; all
+        # other compatibility inputs stay byte-identical to prepared.json.
+        shutil.copyfile(ROOT/'config/inputs/gpu-metal-vulkan-inputs-624bab.json', tree/'scripts/data/gpu-metal-vulkan-inputs.json')
+        shutil.copyfile(ROOT/'config/inputs/build-adreno-metal-bridge.py', tree/'scripts/build-adreno-metal-bridge.py')
+        resume_lock = read(ROOT/'config/gpu-build.lock.json')
+        resume_lock['runtime']['commit'] = '624bab3918de5b978e1101517abca2b4fa426565'
+        resume_lock['runtime']['paired_patch_count'] = 26
+        (tree/'elden-build-lock.json').write_text(json.dumps(resume_lock, indent=2)+'\n')
     extras = []
     for key in ('mesa_cache', 'runtime_cache'):
         if getattr(args, key):
