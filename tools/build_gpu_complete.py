@@ -156,6 +156,12 @@ def main():
         resume_lock['runtime']['commit'] = '624bab3918de5b978e1101517abca2b4fa426565'
         resume_lock['runtime']['paired_patch_count'] = 26
         (tree/'elden-build-lock.json').write_text(json.dumps(resume_lock, indent=2)+'\n')
+        manifest_path = tree/'elden-source-manifest.json'
+        manifest = read(manifest_path)
+        for rel in ('scripts/data/gpu-metal-vulkan-inputs.json', 'scripts/build-adreno-metal-bridge.py'):
+            if rel in manifest['files']:
+                manifest['files'][rel]['sha256'] = sha(tree/rel)
+        manifest_path.write_text(json.dumps(manifest, indent=2)+'\n')
     extras = []
     for key in ('mesa_cache', 'runtime_cache'):
         if getattr(args, key):
