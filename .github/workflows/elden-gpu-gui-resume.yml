@@ -1,6 +1,12 @@
 name: Elden GPU GUI Resume Build
 on:
   workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: 'Completed workflow run containing baseline, host and kernelcache artifacts'
+        required: true
+        default: '51546552562'
+        type: string
 permissions:
   actions: read
   contents: read
@@ -165,7 +171,16 @@ jobs:
         if [ ! -x "$BISON" ]; then brew install bison; BISON="$(brew --prefix bison)/bin/bison"; fi
         "$BISON" --version | head -1
         echo "BISON=$BISON" >> "$GITHUB_ENV"
+    - name: Restore Python build venv cache
+      id: pycache
+      uses: actions/cache@v4
+      with:
+        path: |
+          .venv
+          inputs/pydeps
+        key: gpu-py-${{ runner.os }}-${{ hashFiles('requirements-build.txt') }}
     - name: Create Python 3.12 venv and install build dependencies
+      if: steps.pycache.outputs.cache-hit != 'true'
       run: |
         set -euo pipefail
         python3 -m venv .venv
@@ -198,21 +213,21 @@ jobs:
       with:
         name: elden-gpu-gui-baseline-v1
         path: out/clean-gui-gpu
-        run-id: 51476572940
+        run-id: ${{ inputs.source_run_id }}
         github-token: ${{ github.token }}
     - name: Download GPU host-ready artifact
       uses: actions/download-artifact@v4
       with:
         name: elden-gpu-host-ready-v1
         path: host
-        run-id: 51476572940
+        run-id: ${{ inputs.source_run_id }}
         github-token: ${{ github.token }}
     - name: Download original kernelcache artifact
       uses: actions/download-artifact@v4
       with:
         name: elden-gpu-original-kernelcache-v1
         path: inputs/21H461
-        run-id: 51476572940
+        run-id: ${{ inputs.source_run_id }}
         github-token: ${{ github.token }}
     - name: Stage stock boot and v7 boot image from Release stock-inputs
       env:
