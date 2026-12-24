@@ -162,6 +162,14 @@ def main():
             if rel in manifest['files']:
                 manifest['files'][rel]['sha256'] = sha(tree/rel)
         manifest_path.write_text(json.dumps(manifest, indent=2)+'\n')
+        rust_cache = os.environ.get('ELDEN_RUST_CACHE')
+        if rust_cache:
+            for rel in ('build/m2v-target', 'build/adreno-metal-bridge'):
+                src = Path(rust_cache)/rel
+                if src.is_dir():
+                    dst = tree/rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(src, dst, dirs_exist_ok=True)
     extras = []
     for key in ('mesa_cache', 'runtime_cache'):
         if getattr(args, key):
@@ -195,7 +203,7 @@ def main():
     cargo_lock = tree/'build/adreno-metal-bridge/Cargo.lock'
     if not args.resume_userspace:
         shutil.copyfile(ROOT/'config/gpu-cargo.lock', cargo_lock)
-    run('rust', [sys.executable, tree/'scripts/build-adreno-metal-bridge.py', '--target', 'ios'])
+    run('rust', [sys.executable, tree/'scripts/build-adreno-metal-bridge.py', '--target', 'ios', '--reuse-current'])
     if sha(cargo_lock) != sha(ROOT/'config/gpu-cargo.lock'):
         raise ValueError('Cargo dependency lock changed during build')
     run('turnip', [sys.executable, tree/'scripts/build-turnip-darwin.py', '--target', 'ios'])

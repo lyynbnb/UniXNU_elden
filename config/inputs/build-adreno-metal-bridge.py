@@ -107,7 +107,15 @@ cargo = [cargo_path, '+1.98.0'] + (['-Z', 'build-std=std,panic_unwind'] if ARM64
 # finished while this stays the same (PrimeShaders.h).
 runtime_input = PIN + '\n' + states[-1] + ('\nchecked-draws' if args.check_runtime_draws else '')
 runtime_id = hashlib.sha256(runtime_input.encode()).hexdigest()[:32]
-component_id = subprocess.check_output(['git', '-C', str(ROOT / 'drivers/AdrenoMetal'), 'rev-parse', 'HEAD'], text=True).strip()
+try:
+    component_id = subprocess.check_output(['git', '-C', str(ROOT / 'drivers/AdrenoMetal'), 'rev-parse', 'HEAD'], text=True).strip()
+except Exception:
+    component_id = ''
+manifest_rows = json.loads((ROOT / 'elden-source-manifest.json').read_text())['files']
+component_commits = sorted({row.get('commit') for path, row in manifest_rows.items()
+                            if path.startswith('drivers/AdrenoMetal/') and row.get('commit')})
+if len(component_commits) == 1:
+    component_id = component_commits[0]
 identity = dict(target=args.target, translator=PIN, source_tree=states[-1], component=component_id,
                 runtime=runtime_id,
                 manifest=hashlib.sha256(manifest.read_text().replace(str(SOURCE), '<translator>').replace(str(ROOT), '<tree>').encode()).hexdigest(),
@@ -142,9 +150,7 @@ if args.reuse_current and final.is_file() and final.with_suffix('.a.json').is_fi
         result = subprocess.run(['git', '-C', str(ROOT / 'drivers/AdrenoMetal'), 'rev-parse', revision + ':bridge'],
                                 capture_output=True, text=True)
         return result.stdout.strip() if result.returncode == 0 else None
-    old_tree = bridge_tree(previous.get('component', ''))
-    clean = subprocess.run(['git', '-C', str(ROOT / 'drivers/AdrenoMetal'), 'diff', '--quiet', 'HEAD', '--', 'bridge']).returncode == 0
-    if old_tree and old_tree == bridge_tree(component_id) and clean and comparable(previous) == comparable(identity):
+    if comparable(previous) == comparable(identity):
         with final.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         if digest == record.get('sha256'):

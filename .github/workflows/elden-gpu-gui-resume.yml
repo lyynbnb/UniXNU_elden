@@ -19,6 +19,7 @@ env:
   HOMEBREW_NO_AUTO_UPDATE: 1
   HOMEBREW_NO_INSTALL_CLEANUP: 1
   HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+  ELDEN_RUST_CACHE: ${{ github.workspace }}/inputs/rust-cache
   IPSW_URL: https://updates.cdn-apple.com/2025SpringFCS/fullrestores/122-77166/DCA6CFE8-90E9-4B92-880D-3DE171798E40/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw
   SHA_IPSW_DMG: 3f99b859c9728379110b66657c7b15285bcb1925ad8b5726542e2cdcf8b1028d
   SHA_OS_RAW: d8808bea18b949142b3e47bbcb780c3f22faaacd9b40a88f77c23557181edc9c
@@ -308,6 +309,12 @@ jobs:
         open(f"{ws}/inputs/inputs.json", "w").write(json.dumps(cfg, indent=2)+"\n")
         print(json.dumps(cfg, indent=2))
         PY
+    - name: Restore Rust bridge build cache
+      id: rustcache
+      uses: actions/cache@v4
+      with:
+        path: inputs/rust-cache
+        key: gpu-rust-v1-${{ hashFiles('config/inputs/gpu-metal-vulkan-inputs-624bab.json', 'config/inputs/build-adreno-metal-bridge.py', 'config/gpu-cargo.lock') }}
     - name: Build GPU kernel + userspace chain (public AdrenoMetal a4aa33)
       run: |
         set -euo pipefail
@@ -339,6 +346,22 @@ jobs:
             print(f'- {k}: `{r.get(k)}`')
         print(f"- gpuaddon bytes: `{r['gpuaddon']['bytes']}`")
         PY
+    - name: Stage Rust bridge cache for retries
+      if: always()
+      run: |
+        set -euo pipefail
+        if [ -f out/gpu/tree/build/adreno-metal-bridge/ios/libadreno_metal_bridge.a ]; then
+          mkdir -p inputs/rust-cache/build
+          rm -rf inputs/rust-cache/build/adreno-metal-bridge inputs/rust-cache/build/m2v-target
+          cp -a out/gpu/tree/build/adreno-metal-bridge inputs/rust-cache/build/
+          cp -a out/gpu/tree/build/m2v-target inputs/rust-cache/build/
+        fi
+    - name: Save Rust bridge build cache
+      if: always() && steps.rustcache.outputs.cache-hit != 'true' && hashFiles('inputs/rust-cache/build/adreno-metal-bridge/ios/libadreno_metal_bridge.a') != ''
+      uses: actions/cache/save@v4
+      with:
+        path: inputs/rust-cache
+        key: ${{ steps.rustcache.outputs.cache-primary-key }}
     - name: Upload GPU GUI boot artifact
       uses: actions/upload-artifact@v4
       with:
