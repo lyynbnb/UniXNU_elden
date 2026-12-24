@@ -74,7 +74,9 @@ def main():
         print('mount point', mount, 'root entries', sorted(x.name for x in mount.iterdir()) if mount else None, flush=True)
         if mount is None: raise SystemExit('APFS seed volume did not mount')
         prefs=plistlib.dumps({'CAEnableDeepFramebuffer':False,'CAEnableFramebufferCompression':False,'CAEnableIOSurfaceCompression':False},fmt=plistlib.FMT_BINARY)
-        for rel,uid,gid in [('mobile/Library/Preferences/com.apple.backboardd.plist',501,20),
+        for rel,uid,gid in [('Library/Preferences/com.apple.backboardd.plist',0,0),
+                            ('Library/Preferences/backboardd.plist',0,0),
+                            ('mobile/Library/Preferences/com.apple.backboardd.plist',501,20),
                             ('mobile/Library/Preferences/backboardd.plist',501,20),
                             ('root/Library/Preferences/com.apple.backboardd.plist',0,0),
                             ('root/Library/Preferences/backboardd.plist',0,0)]:
