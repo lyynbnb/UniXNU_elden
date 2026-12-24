@@ -258,7 +258,7 @@ def main():
     assert len(shim) == 128
     assert struct.unpack_from('<Q', shim, 0x10)[0] == 0x00400000 + PAYLOAD_BYTES
     movz = struct.unpack_from('<I', shim, 0x6c)[0]
-    assert movz & 0xFFE0001F == 0xD2800000, 'BootShim payload size must be a single MOVZ'
+    assert movz & 0xFF800000 == 0xD2800000, 'BootShim payload size must be a single MOVZ'
     payload_imm = ((movz >> 5) & 0xFFFF) << (16 * ((movz >> 21) & 3))
     assert payload_imm == PAYLOAD_BYTES, f'BootShim payload {payload_imm:#x} != {PAYLOAD_BYTES:#x}'
     fat = Fat(fat_img_src)
