@@ -545,7 +545,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: out/clean-gui/post110g/data
-          key: elden-seed110g-v1
+          key: elden-seed110g-v2
 
       - name: Backup restored 110G seed cache
         if: ${{ inputs.variant == 'gui' && steps.seedcache.outputs.cache-hit == 'true' }}
@@ -619,7 +619,10 @@ jobs:
           test -f /tmp/seedroot/out/clean-gui/post110g/data/data.packed
           test -f /tmp/seedroot/out/clean-gui/post110g/data/result.json
           rm -rf out/clean-gui/post110g/data
-          cp -a /tmp/seedroot/out/clean-gui/post110g/data out/clean-gui/post110g/data
+          mkdir -p out/clean-gui/post110g/data
+          # Only copy the packed seed + report, never the huge sparse raw/.cdr temporaries.
+          cp -a /tmp/seedroot/out/clean-gui/post110g/data/data.packed out/clean-gui/post110g/data/
+          cp -a /tmp/seedroot/out/clean-gui/post110g/data/result.json out/clean-gui/post110g/data/
           if [ -f /tmp/seedroot/out/clean-gui/post110g/seed110g.log ]; then
             cp -a /tmp/seedroot/out/clean-gui/post110g/seed110g.log out/clean-gui/post110g/seed110g.log
           fi
@@ -644,7 +647,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: out/clean-gui/post110g/data
-          key: elden-seed110g-v1
+          key: elden-seed110g-v2
 
       - name: Verify outputs and write job summary
         env:
