@@ -404,6 +404,25 @@ jobs:
             json.dump(cfg, f, indent=2)
         print(json.dumps(cfg, indent=2))
         PY
+    - name: Patch codesign to 4KiB page granularity (reproduce frozen v91 signatures on macOS 26)
+      run: |
+        set -euo pipefail
+        .venv/bin/python - <<'PY'
+        import pathlib
+        edits = [
+            ("tools/build_icon_v91.py",
+             "['codesign','--force','--sign','-',str(lib)]",
+             "['codesign','--force','--sign','-','--pagesize','4096',str(lib)]"),
+            ("tools/prepare_icon_agent_v91.py",
+             "['codesign','--force','--sign','-','--identifier',identifier,'--entitlements',str(ep),str(agent)]",
+             "['codesign','--force','--sign','-','--pagesize','4096','--identifier',identifier,'--entitlements',str(ep),str(agent)]"),
+        ]
+        for rel, old, new in edits:
+            p = pathlib.Path(rel); t = p.read_text()
+            assert t.count(old) == 1, f"{rel}: old codesign line matched {t.count(old)} times"
+            p.write_text(t.replace(old, new)); print("patched", rel)
+        PY
+        grep -n "pagesize" tools/build_icon_v91.py tools/prepare_icon_agent_v91.py | cut -c1-160
     - name: Build plain clean GUI kernel baseline via tools/build_clean.py
       env:
         VARIANT: gui
