@@ -1149,7 +1149,7 @@ def patch_boot_image(boot_dir: Path):
     inputs = json.loads((INPUTS / 'inputs.json').read_text())
     signed = POST / 'boot-touch110g-signed.img'
     shutil.copyfile(unsigned, signed)
-    sys.path.insert(0, str(ROOT / 'tools'))
+    sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'tools/device')]
     from avb_guard import metadata as avb_metadata, check_image
     meta = avb_metadata(Path(inputs['stock_boot']))
     cmd = [sys.executable, str(ROOT / inputs['avbtool'] if not Path(inputs['avbtool']).is_absolute() else inputs['avbtool']),
