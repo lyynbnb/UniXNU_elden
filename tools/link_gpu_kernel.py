@@ -44,12 +44,17 @@ def main():
  sources=[]
  for directory,pattern in [(includes[0],'ArmSmmu*.c'),(includes[2],'Adreno*.c'),(includes[3],'Sm8750*.c')]:sources+=sorted(directory.glob(pattern))
  sources += [includes[1]/'AdrenoPM4.c']
+ # The plain GUI SoC kit has no RPMH implementation, but EldenGpuRuntime's
+ # shared RPMh vote uses this pinned implementation. Compile it as a private
+ # GPU support object so the GUI baseline does not need to be relinked.
+ support_extra=[ROOT/'drivers/EldenGpu/upstream']
+ sources += [ROOT/'profiles/current-build/sources/8d4d7196b9225126/Sm8750Rpmh.c']
  support=out/'support';support.mkdir();resource=subprocess.check_output([str(a.llvm/'clang'),'-print-resource-dir'],text=True).strip()
  support_records={}
  for source in sources:
   target=support/(source.stem+'.o');cmd=[a.llvm/'clang','-target','arm64-apple-ios17.0','-std=c11','-O2','-ffreestanding','-fno-builtin',
      '-fno-stack-protector','-mgeneral-regs-only','-nostdinc','-isystem',str(Path(resource)/'include'),'-Wall','-Wextra','-Werror',
-     *[v for d in includes for v in ('-I',str(d))],'-c',source,'-o',target]
+     *[v for d in includes+support_extra for v in ('-I',str(d))],'-c',source,'-o',target]
   run(cmd,source.stem+'-support');objects[target.name]=target
   support_records[source.name]={'source_sha256':sha(source),'object_sha256':sha(target),'command':list(map(str,cmd))}
  # Exact original IOAcceleratorES ABI, already retained by the baseline.

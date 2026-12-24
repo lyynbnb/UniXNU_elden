@@ -30,7 +30,7 @@ inputs = ["mu_wide_platforms lenovo-y700g4 UEFI source and patched PMIC binaries
 completion = ["Firmware contains UniXNU, UniXNUDxe, DarwinBoot and the RAM payload driver.", "The payload config is readable and the menu accepts volume-key input.", "Two RAM boots produce the same visible checkpoint and do not modify persistent partitions."]
 configuration = ["Frozen v91 inputs and explicit experimental v92 separation; see docs/REPRODUCIBILITY.md."]
 procedure = ["Follow docs/PLAN.md and retain identity, fresh power, floor and full SHA admission."]
-findings = ["Existing UniXNU menu, payload handoff and recovery firmware boot the v91 kernel."]
+findings = ["Existing UniXNU menu, payload handoff and recovery firmware boot the v91 kernel.", "GPU offline link: compile the pinned RPMH support object and restore the bounded display diagnostics predicate for the plain GUI baseline; host/CI only, no device operation."]
 limits = ["Not a claim that every firmware configuration or KShimC route is qualified."]
 next_action = ["Retain frozen firmware inputs and finish portable build mapping."]
 evidence = [{ kind = "device", reference = "docs/CURRENT-STATUS.md", command = "Read frozen source/hardware manifests; no new device operation during maintenance", revision = "c7fae2baaaad4be7406de3691a4e79cc5cc48664", result = "Existing UniXNU menu, payload handoff and recovery firmware boot the v91 kernel. Imported source is a local snapshot based on this revision; see profiles/v91/manifest.json for exact hashes." }]

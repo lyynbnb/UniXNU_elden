@@ -25,7 +25,9 @@ def main():
   cmd+=['-I',str(a.tree/'drivers/GopFramebuffer')]
   if src.name=='EldenDisplayGlue.cpp':
    cmd+=['-I',str(ROOT/'drivers/EldenFramebuffer')]
-   plan=json.loads((ROOT/'profiles/current-build/plan.json').read_text())
+   # Match the plain GUI baseline's DisplayGlue feature flags: the clean GUI link has no
+   # ELDEN_WCN_POWER_BUILD / ELDEN_BLUETOOTH_BUILD provider objects.
+   plan=json.loads((ROOT/'profiles/gui-build/plan.json').read_text())
    job=next(x for x in plan['jobs'] if x['name']=='EldenDisplayGlue');original=job['command'];defines=[]
    for j,v in enumerate(original):
     if v=='-D' and j+1<len(original):defines+=['-D',original[j+1]]

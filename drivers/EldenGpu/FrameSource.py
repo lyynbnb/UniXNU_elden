@@ -112,6 +112,15 @@ def display(raw):
            '    if(accepted)native_elden_frame_diag[15]=native_elden_frame_diag[15]+1;\n    if(++validations<=32 || (!accepted && validations%128==0))')
     s=once(s,'kIOMemoryTypePhysical64|kIODirectionInOut|',
            'IOOptionBits(kIOMemoryTypePhysical64)|IOOptionBits(kIODirectionInOut)|')
+    # The GUI baseline's NativeLegacyDisplay.o calls this diagnostics predicate even
+    # when DisplayGlue is recompiled for the GPU frame bridge. Its own baseline
+    # DisplayGlue exports it; keep the bounded preview policy identical.
+    s=once(s,'extern "C" void elden_preview_after_input(void){__atomic_store_n(&previewAfterInput,5,__ATOMIC_RELEASE);}',
+           'extern "C" void elden_preview_after_input(void){__atomic_store_n(&previewAfterInput,5,__ATOMIC_RELEASE);}\n'
+           'extern "C" bool native_legacy_frame_diagnostics_wanted(void) {\n'
+           '    return previewCaptured<12 && (previewAutomatic<2 ||\n'
+           '        __atomic_load_n(&previewAfterInput,__ATOMIC_ACQUIRE)>0);\n'
+           '}')
     return s.encode()
 
 def display_p2_preview(raw):
