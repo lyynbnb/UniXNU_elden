@@ -383,27 +383,36 @@ def compile_cmd(cmd, obj, extra=None):
 
 
 def compile_cwd(cmd, ov):
-    # XNU compile commands use `-include meta_features.h` relative to their
-    # original build directory. replay_xnu_objects staged that generated header
-    # in the VFS-overlaid project tree, not in our copied source directory.
+    # XNU/native compile commands use `-include meta_features.h` relative to
+    # their original build directory. replay_xnu_objects stages that header
+    # beside its real name. current-build units instead keep provider files
+    # under content-addressed `units/source/<sha>` and write real working copies
+    # under `units/working/<Unit>/`; prefer any existing actual header copy.
     dirs = [str(v).split('=', 1)[1] for v in cmd
             if str(v).startswith('-fdebug-compilation-dir=')]
+    roots = ov.get('roots', [])
     if dirs:
         want = dirs[-1].rstrip('/') + '/meta_features.h'
-        hits = [n for n in ov.get('roots', [])
-                if n.get('type') == 'file' and n.get('name') == want]
-        if len(hits) == 1:
-            parent = Path(hits[0]['external-contents']).parent
-            if parent.is_dir():
+        hits = [n for n in roots if n.get('type') == 'file' and n.get('name') == want]
+        for hit in hits:
+            parent = Path(hit.get('external-contents', '')).parent
+            if (parent / 'meta_features.h').is_file():
                 return parent
-    hits = [n for n in ov.get('roots', [])
-            if n.get('type') == 'file'
-            and n.get('name', '').endswith('/iokit/DEVELOPMENT/meta_features.h')]
-    if len(hits) == 1:
-        parent = Path(hits[0]['external-contents']).parent
-        if parent.is_dir():
-            return parent
-    raise RuntimeError('Cannot resolve original XNU compile directory for meta_features.h')
+    # current-build unit overlays list the real local copy by its on-disk name
+    # (working/<Unit>/meta_features.h) while external-contents points at the
+    # staged hash blob; accept only a name/external path that actually exists.
+    existing = []
+    for n in roots:
+        if n.get('type') != 'file':
+            continue
+        for key in ('name', 'external-contents'):
+            cand = Path(str(n.get(key, '')))
+            if cand.name == 'meta_features.h' and cand.is_file():
+                existing.append(cand.parent)
+                break
+    if existing:
+        return sorted(set(existing), key=str)[0]
+    raise RuntimeError('Cannot resolve original compile directory for meta_features.h')
 
 
 def find_job(recs, basename):
