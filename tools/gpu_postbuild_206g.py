@@ -207,14 +207,15 @@ def prepare_meta_cwd(dest: Path, ov) -> Path:
     return dest
 
 
-def prepare_job_cwd(dest: Path, ov, job: dict, base: Path | None = None) -> Path:
-    """Recreate a native capture job's original working directory from the VFS overlay.
+def prepare_job_cwd(dest: Path, ov, source_basename: str) -> Path:
+    """Recreate a native capture job's working directory from the VFS overlay.
 
-    Compilers were invoked from the captured directory (for example
-    .../build/ram-block/src or .../display/DEVELOPMENT).  The overlay already
-    spells every file below that directory; copy those files, preserving
-    subdirectories, and let the compiler's own -I / -include flags resolve
-    generated headers exactly as in the clean build.
+    The clean native capture invoked clang from the source's own directory
+    (for example .../build/ram-block/src or .../display/DEVELOPMENT).  Those
+    directories contain sibling headers and generated meta_features.h files
+    that are not listed explicitly as -I paths.  Find the overlay prefix that
+    holds the target source plus the most sibling files, and materialize every
+    file below it (preserving subdirectories) in dest.
     """
     dest.mkdir(parents=True, exist_ok=True)
     entries = []
@@ -225,33 +226,31 @@ def prepare_job_cwd(dest: Path, ov, job: dict, base: Path | None = None) -> Path
             if 'contents' in n:
                 walk(n['contents'])
     walk(ov['roots'])
-    directory = str(job.get('directory', '') or '').rstrip('/')
-    if not directory:
-        raise RuntimeError('native job has no directory')
-    candidates = [directory + '/']
-    if '/research/' in directory:
-        tail = directory.split('/research/', 1)[1]
-        if base is not None:
-            candidates.append(str(base / 'native/build/project/records' / tail).rstrip('/') + '/')
-    copied = 0
-    for prefix in candidates:
+    prefixes = set()
+    suffix = '/' + source_basename
+    for name, _ in entries:
+        if name.endswith(suffix):
+            prefixes.add(name[:-len(source_basename)])
+    if not prefixes:
+        raise RuntimeError(f'overlay has no entry for {source_basename}')
+    best = None
+    for prefix in prefixes:
+        rels = []
         for name, ec in entries:
-            if not name.startswith(prefix):
-                continue
-            rel = name[len(prefix):]
-            if not rel or rel.startswith('/') or '..' in rel.split('/'):
-                continue
-            src = Path(ec)
-            if not src.is_file():
-                continue
-            target = dest / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(src.read_bytes())
-            copied += 1
-        if copied:
-            break
-    if not copied:
-        raise RuntimeError(f'no overlay files below native job directory {directory}')
+            if name.startswith(prefix):
+                rel = name[len(prefix):]
+                if rel and not rel.startswith('/') and '..' not in rel.split('/') and Path(ec).is_file():
+                    rels.append((rel, ec))
+        if rels and (best is None or len(rels) > len(best[1])):
+            best = (prefix, rels)
+    if best is None:
+        raise RuntimeError(f'no readable overlay files below {source_basename} directory')
+    prefix, rels = best
+    for rel, ec in rels:
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(Path(ec).read_bytes())
+    print(f'[*] rebuilt native cwd for {source_basename}: {len(rels)} files from {prefix}', flush=True)
     return dest
 
 def load_native_results(base: Path):
@@ -686,9 +685,9 @@ def build_ramblock(base: Path, post: Path, dry: bool):
         raise RuntimeError('RamBlock overlay replaced no files')
     ovp = post / 'NativeRamBlock.overlay.json'
     ovp.write_text(json.dumps(ov2, indent=1))
-    cwd = prepare_job_cwd(post / 'ram_cwd', ov2, job, base)
+    cwd = prepare_job_cwd(post / 'ram_cwd', ov2, 'NativeRamBlock.cpp')
     obj = post / 'NativeRamBlock.o'
-    c = compile_cmd(cmd, obj, ['-DELDEN_DATA_STORE=1', '-I', str(ROOT / 'drivers/EldenPersistentData')])
+    c = compile_cmd(cmd, obj, ['-DELDEN_DATA_STORE=1', '-I', str(cwd), '-I', str(ROOT / 'drivers/EldenPersistentData')])
     set_cmd_opt(c, '-ivfsoverlay', ovp)
     run(c, cwd=cwd, log=post / 'NativeRamBlock.log')
     old_ar = base / 'native/archives/RamBlock/libRamBlock.a'
@@ -748,9 +747,9 @@ def build_keyevents(base: Path, post: Path, dry: bool):
         raise RuntimeError('KeyEvents overlay not patched')
     ovp = post / 'EldenKeyEventsGlue.overlay.json'
     ovp.write_text(json.dumps(ov2, indent=1))
-    cwd = prepare_job_cwd(post / 'key_cwd', ov2, job, base)
+    cwd = prepare_job_cwd(post / 'key_cwd', ov2, 'EldenKeyEventsGlue.cpp')
     obj = post / 'EldenKeyEventsGlue.o'
-    c = compile_cmd(cmd, obj)
+    c = compile_cmd(cmd, obj, ['-I', str(cwd)])
     set_cmd_opt(c, '-ivfsoverlay', ovp)
     run(c, cwd=cwd, log=post / 'EldenKeyEventsGlue.log')
     for ar_rel in ('linked/archives/display/libNativeLegacyDisplay.late.a',
