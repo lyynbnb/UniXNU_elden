@@ -920,20 +920,29 @@ def build_kern_exec(base: Path, post: Path, dry: bool):
     clang = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--find', 'clang'], text=True).strip()
     cmd = []
     source_virtual = str(job['file']).replace('@VROOT@', vroot_abs, 1)
+    source_real = staged.get(source_virtual)
+    if source_real is None or not Path(source_real).is_file():
+        raise RuntimeError(f'kern_exec staged source missing for {source_virtual}')
     for a in template:
         if a == '@CLANG@':
             cmd.append(clang)
         elif a == '@SOURCE@':
-            cmd.append(source_virtual)
+            # The clang driver checks the source path before cc1 consults a VFS
+            # overlay. Compile the real staged file; rewrite every @VROOT@
+            # include/ignorelist path to the same staged tree as well.
+            cmd.append(str(source_real))
         elif a == '@OUTPUT@':
             cmd.append(str(post / 'kern_exec.o'))
+        elif '@VROOT@' in a:
+            cmd.append(a.replace('@VROOT@', str(proj)))
         else:
-            cmd.append(remap_path_str(a.replace('@VROOT@', vroot_abs), base))
+            cmd.append(remap_path_str(a, base))
     if '-ivfsoverlay' not in cmd:
         cmd += ['-ivfsoverlay', str(ovp)]
     # Main 206G adds ELDEN_DATA_STORE=1 to the kern_exec compile.
     if '-DELDEN_DATA_STORE=1' not in cmd:
         cmd.insert(cmd.index('-c') if '-c' in cmd else 1, '-DELDEN_DATA_STORE=1')
+    (post / 'kern_exec.command.json').write_text(json.dumps([str(x) for x in cmd], indent=1))
     run(cmd, cwd=cwd, log=post / 'kern_exec.log')
     obj = post / 'kern_exec.o'
     if not obj.is_file() or obj.stat().st_size < 10000:
