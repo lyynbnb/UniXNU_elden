@@ -204,10 +204,55 @@ def prepare_meta_cwd(dest: Path, ov) -> Path:
                 break
     if not (dest / 'meta_features.h').is_file():
         raise RuntimeError('meta_features.h not found in overlay working directory')
-    if copied < 2:
-        raise RuntimeError(f'overlay working directory only supplied {copied} file(s)')
     return dest
 
+
+def prepare_job_cwd(dest: Path, ov, job: dict, base: Path | None = None) -> Path:
+    """Recreate a native capture job's original working directory from the VFS overlay.
+
+    Compilers were invoked from the captured directory (for example
+    .../build/ram-block/src or .../display/DEVELOPMENT).  The overlay already
+    spells every file below that directory; copy those files, preserving
+    subdirectories, and let the compiler's own -I / -include flags resolve
+    generated headers exactly as in the clean build.
+    """
+    dest.mkdir(parents=True, exist_ok=True)
+    entries = []
+    def walk(nodes):
+        for n in nodes:
+            if n.get('type') == 'file':
+                entries.append((str(n.get('name', '')), str(n.get('external-contents', ''))))
+            if 'contents' in n:
+                walk(n['contents'])
+    walk(ov['roots'])
+    directory = str(job.get('directory', '') or '').rstrip('/')
+    if not directory:
+        raise RuntimeError('native job has no directory')
+    candidates = [directory + '/']
+    if '/research/' in directory:
+        tail = directory.split('/research/', 1)[1]
+        if base is not None:
+            candidates.append(str(base / 'native/build/project/records' / tail).rstrip('/') + '/')
+    copied = 0
+    for prefix in candidates:
+        for name, ec in entries:
+            if not name.startswith(prefix):
+                continue
+            rel = name[len(prefix):]
+            if not rel or rel.startswith('/') or '..' in rel.split('/'):
+                continue
+            src = Path(ec)
+            if not src.is_file():
+                continue
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(src.read_bytes())
+            copied += 1
+        if copied:
+            break
+    if not copied:
+        raise RuntimeError(f'no overlay files below native job directory {directory}')
+    return dest
 
 def load_native_results(base: Path):
     raw = json.loads((base / 'native/build/results.json').read_text())
@@ -641,7 +686,7 @@ def build_ramblock(base: Path, post: Path, dry: bool):
         raise RuntimeError('RamBlock overlay replaced no files')
     ovp = post / 'NativeRamBlock.overlay.json'
     ovp.write_text(json.dumps(ov2, indent=1))
-    cwd = prepare_meta_cwd(post / 'ram_cwd', ov2)
+    cwd = prepare_job_cwd(post / 'ram_cwd', ov2, job, base)
     obj = post / 'NativeRamBlock.o'
     c = compile_cmd(cmd, obj, ['-DELDEN_DATA_STORE=1', '-I', str(ROOT / 'drivers/EldenPersistentData')])
     set_cmd_opt(c, '-ivfsoverlay', ovp)
@@ -703,7 +748,7 @@ def build_keyevents(base: Path, post: Path, dry: bool):
         raise RuntimeError('KeyEvents overlay not patched')
     ovp = post / 'EldenKeyEventsGlue.overlay.json'
     ovp.write_text(json.dumps(ov2, indent=1))
-    cwd = prepare_meta_cwd(post / 'key_cwd', ov2)
+    cwd = prepare_job_cwd(post / 'key_cwd', ov2, job, base)
     obj = post / 'EldenKeyEventsGlue.o'
     c = compile_cmd(cmd, obj)
     set_cmd_opt(c, '-ivfsoverlay', ovp)
