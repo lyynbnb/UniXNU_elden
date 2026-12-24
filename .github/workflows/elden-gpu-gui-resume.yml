@@ -18,6 +18,7 @@ permissions:
 env:
   HOMEBREW_NO_AUTO_UPDATE: 1
   HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
   IPSW_URL: https://updates.cdn-apple.com/2025SpringFCS/fullrestores/122-77166/DCA6CFE8-90E9-4B92-880D-3DE171798E40/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw
   SHA_IPSW_DMG: 3f99b859c9728379110b66657c7b15285bcb1925ad8b5726542e2cdcf8b1028d
   SHA_OS_RAW: d8808bea18b949142b3e47bbcb780c3f22faaacd9b40a88f77c23557181edc9c
@@ -122,7 +123,7 @@ jobs:
           /usr/local/Cellar/llvm@20
           /usr/local/opt/lld@20
           /usr/local/opt/llvm@20
-        key: brew-llvm20-lld20-${{ runner.arch == 'ARM64' && 'macos-26-arm64-v1' || 'macos-26-intel-v1' }}
+        key: brew-llvm20-lld20-${{ runner.arch == 'ARM64' && 'macos-26-arm64-v1' || 'macos-26-intel-v2' }}
     - name: Assemble LLVM 20 toolchain dir (clang + llvm-objcopy + llvm-lib + llvm-rc + lld-link)
       run: |
         set -euo pipefail
@@ -135,7 +136,7 @@ jobs:
         [ -x "$LLVM/bin/clang" ] || brew install llvm@20
         LLVM="$(brew --prefix llvm@20)"
         LLD="$(brew --prefix lld@20 2>/dev/null || true)"
-        [ -x "$LLD/bin/lld-link" ] || brew install lld@20
+        [ -x "$LLD/bin/lld-link" ] || brew install --ignore-dependencies lld@20
         LLD="$(brew --prefix lld@20)"
 
         TOOLS="$GITHUB_WORKSPACE/inputs/llvm-bin"
@@ -168,7 +169,7 @@ jobs:
           /usr/local/Cellar/llvm@20
           /usr/local/opt/lld@20
           /usr/local/opt/llvm@20
-        key: brew-llvm20-lld20-${{ runner.arch == 'ARM64' && 'macos-26-arm64-v1' || 'macos-26-intel-v1' }}
+        key: brew-llvm20-lld20-${{ runner.arch == 'ARM64' && 'macos-26-arm64-v1' || 'macos-26-intel-v2' }}
     - name: Install Bison 3.8 for Turnip
       run: |
         set -euo pipefail
