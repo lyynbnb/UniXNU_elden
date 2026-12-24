@@ -26,7 +26,7 @@ env:
   SHA_TESTKEY: 88bd0278559c5f54b709560987f2f5dd67f1afe42b2c6576a2d5fdf5fe0c6d69
 jobs:
   gpu-build:
-    runs-on: macos-26-intel
+    runs-on: macos-15-intel
     timeout-minutes: 300
     steps:
     - name: Check out GPU build branch
@@ -117,7 +117,7 @@ jobs:
           /usr/local/Cellar/llvm@20
           /usr/local/opt/lld@20
           /usr/local/opt/llvm@20
-        key: brew-llvm20-lld20-macos-26-intel-v2
+        key: brew-llvm20-lld20-macos-15-intel-v1
     - name: Assemble LLVM 20 toolchain dir (clang + llvm-objcopy + llvm-lib + llvm-rc + lld-link)
       run: |
         set -euo pipefail
@@ -163,7 +163,7 @@ jobs:
           /usr/local/Cellar/llvm@20
           /usr/local/opt/lld@20
           /usr/local/opt/llvm@20
-        key: brew-llvm20-lld20-macos-26-intel-v2
+        key: brew-llvm20-lld20-macos-15-intel-v1
     - name: Install Bison 3.8 for Turnip
       run: |
         set -euo pipefail
@@ -178,7 +178,7 @@ jobs:
         path: |
           .venv
           inputs/pydeps
-        key: gpu-py-${{ runner.os }}-${{ hashFiles('requirements-build.txt') }}
+        key: gpu-py-${{ runner.os }}-macos15-${{ hashFiles('requirements-build.txt') }}
     - name: Create Python 3.12 venv and install build dependencies
       if: steps.pycache.outputs.cache-hit != 'true'
       run: |

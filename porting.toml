@@ -16,7 +16,7 @@ inputs = ["Use the ARM64 and iPadOS 17.7.11 profiles supplied by UniXNU.", "Sele
 completion = ["board.toml resolves four ordered configuration layers.", "All selected components come from the UniXNU catalog and include their dependencies.", "No array field depends accidentally on inheritance.", "The SoC source is a reviewed remote commit and unixnu.lock records it."]
 configuration = ["Frozen v91 inputs and explicit experimental v92 separation; see docs/REPRODUCIBILITY.md."]
 procedure = ["Follow docs/PLAN.md and retain identity, fresh power, floor and full SHA admission."]
-findings = ["Frozen v91 source profile imported and verified.", "Added the offline GPU GUI build/resume workflows under .github/workflows; they only package and test host/kernel artifacts and perform no device operation."]
+findings = ["Frozen v91 source profile imported and verified.", "Added the offline GPU GUI build/resume workflows under .github/workflows; they only package and test host/kernel artifacts and perform no device operation.", "The offline GPU resume workflow uses the macOS 15 Intel hosted image with Xcode 26.2 while macOS 26 Intel capacity is unavailable; host/CI only."]
 limits = ["Default board/lock remains the historical early profile; no clean final boot reproduction yet."]
 next_action = ["Finish clean full-kernel and packaging dependency closure."]
 evidence = [{ kind = "host", reference = "docs/REPRODUCIBILITY.md", command = "Read frozen source/hardware manifests; no new device operation during maintenance", revision = "c7fae2baaaad4be7406de3691a4e79cc5cc48664", result = "Frozen v91 source profile imported and verified. Imported source is a local snapshot based on this revision; see profiles/v91/manifest.json for exact hashes." }]
