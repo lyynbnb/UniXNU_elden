@@ -86,6 +86,17 @@ def patch_files():
            "raise ValueError('GUI native contract differs')\n")
     t = once(t, old, "    # 110G persistent Data adds ELDEN_DATA_STORE symbols; hashes above still checked.\n",
              'current_boot contract skip')
+    # The 7124-byte v91 entry delta is a frozen-tree identity, not a runtime
+    # requirement: prepare_v91_entry locates the entry branch dynamically and
+    # records its true target. The new persistent-Data objects legitimately
+    # change text size/offsets, so keep the real entry consistency checks but
+    # do not reject a different entry delta.
+    old_entry = ("    if target-start!=7124 or e['source_sha256']!=r['kernel_sha256'] or "
+                 "e['entry']['entry_target']!=target:raise ValueError('GUI entry differs')\n")
+    t = once(t, old_entry,
+             "    if e['source_sha256']!=r['kernel_sha256'] or e['entry']['entry_target']!=target:"
+             "raise ValueError('GUI entry differs')\n",
+             'current_boot entry delta skip')
     p.write_text(t, newline='\n')
 
     # --- Seed ownership audit: scan only allocated extents of the sparse raw. ---
