@@ -169,6 +169,7 @@ def main():
             if rel in manifest['files']:
                 manifest['files'][rel]['sha256'] = sha(tree/rel)
         manifest_path.write_text(json.dumps(manifest, indent=2)+'\n')
+        run('scanout-overlay', [sys.executable, ROOT/'tools/patch_gpu_scanout_overlay.py', '--tree', tree])
         rust_cache = os.environ.get('ELDEN_RUST_CACHE')
         if rust_cache:
             for rel in ('build/m2v-target', 'build/adreno-metal-bridge'):

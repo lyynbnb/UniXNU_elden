@@ -208,6 +208,8 @@ static constexpr EldenGpuBootLogProvider boot_log_export_put=nullptr;''')
         '        IOLog("ELDEN_GPU_UC submit proc=%s rc=0x%x n=%u\\n",connection->name_,(unsigned)status,elden_uc_submit_logs);\n'
         '    }\n'
         '    return status;\n}')
+    s=once(s,'            if(value==0x7fff || value==0x7ffe) {\n',
+           '            if(value==0x7fff || value==0x7ffe) {\n                if(native_adreno_metal_diag.report[0]) IOLog("ELDEN_GPU_STREAM %s\\n",native_adreno_metal_diag.report);\n')
     s+='\n'+(HERE/'PublisherQuiesce.inc').read_text()
     return s.encode()
 

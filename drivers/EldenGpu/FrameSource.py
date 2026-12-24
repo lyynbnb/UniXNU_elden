@@ -55,7 +55,7 @@ bool native_adreno_fences_detail(uint32_t *,uint32_t *,uint32_t *) __attribute__
     s=once(s,'if(!swap.offered || !swap.delivered || swap.sequence!=sequence)',
            'if((task&&handoffOwner!=task) || !swap.offered || !swap.delivered || swap.sequence!=sequence)')
     s=once(s,'native_legacy_gpu_complete(done.display,status);return kIOReturnSuccess;',
-           'noteFences(3,sequence);native_gop_gpu_fences[6]=uint64_t(uint32_t(status));native_legacy_gpu_complete(done.display,status);return kIOReturnSuccess;')
+           'noteFences(3,sequence);native_gop_gpu_fences[6]=uint64_t(uint32_t(status));static unsigned gpu_done_logs=0;if(gpu_done_logs<8 || status){gpu_done_logs++;IOLog("ELDEN_GPU_DONE seq=%llu status=0x%x n=%u\\n",(unsigned long long)sequence,(unsigned)status,gpu_done_logs);}native_legacy_gpu_complete(done.display,status);return kIOReturnSuccess;')
     begin=s.index('void NativeGOPPresenter::abandonSwap()');end=s.index('\nextern "C" void native_gop_presenter_set_source',begin)
     s=s[:begin]+'''void NativeGOPPresenter::abandonSwap(task_t task) {
     if(!gate)return;
@@ -99,7 +99,11 @@ def display(raw):
     # half-float code for the render server's RGhA presents). The old stub took five; C linkage silently dropped the format and the bridge
     # hardcoded BGRX. Forward it, so the presenter reports the actual pixel format.
     s=once(s,'bool native_legacy_gpu_offer(void *,IOMemoryDescriptor *,uint64_t,uint32_t,uint32_t) {return false;}',
-           'bool native_legacy_gpu_offer(void *d,IOMemoryDescriptor *m,uint64_t stride,uint32_t w,uint32_t h,uint32_t f) {return elden_gpu_frame_offer(d,m,stride,w,h,f);}')
+           'bool native_legacy_gpu_offer(void *d,IOMemoryDescriptor *m,uint64_t stride,uint32_t w,uint32_t h,uint32_t f) {\n'
+           '    static unsigned offers=0;\n'
+           '    if(offers<4){offers++;report("\\nELDEN_DISPLAY gpu_offer=%u format=%u stride=%llu %ux%u bytes=%llu\\n",offers,f,(unsigned long long)stride,w,h,(unsigned long long)(m?m->getLength():0));}\n'
+           '    return elden_gpu_frame_offer(d,m,stride,w,h,f);\n'
+           '}')
     # Elden frame diagnostics (native_elden_frame_diag, owned by FrameBridge.cpp): the display's fallback reports and CPU copy timing
     # land in [6]/[7] and [8]/[9]; accepted swap validations in [15]. The remaining slots are the bridge's offer/fence counters.
     s=once(s,'void elden_keyevents_start(void);',
