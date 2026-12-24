@@ -1,0 +1,21 @@
+name: Data seed 2GiB
+on:
+  workflow_dispatch:
+jobs:
+  seed:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Grow APFS Data seed to 2 GiB and repack
+        run: |
+          set -euo pipefail
+          python3 tools/make_data_seed_2g.py --input config/inputs/data512.packed --output out-data2g
+          ls -l out-data2g/data2g.packed out-data2g/result.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elden-data2g-seed
+          path: |
+            out-data2g/data2g.packed
+            out-data2g/result.json
+          if-no-files-found: error
