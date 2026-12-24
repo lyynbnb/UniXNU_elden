@@ -95,7 +95,7 @@ def main():
             '-I',kits/'ArmSmmu4K','-I',kits/'AdrenoPM4','-c',src,'-o',obj]
         if run(kc,out/('kit%d.log'%i)):raise SystemExit('Kit compile failed: '+src.name)
         kit_objs.append(obj)
-    env=dict(os.environ);env['ASAN_OPTIONS']=(env.get('ASAN_OPTIONS','')+':detect_leaks=0').lstrip(':')
+    env=dict(os.environ);env['ASAN_OPTIONS']=(env.get('ASAN_OPTIONS','')+':detect_leaks=0:handle_abort=1:symbolize=1').lstrip(':')
     record={'tests':{}}
     wanted=a.test or sorted(TESTS)
     for name in wanted:
@@ -111,7 +111,9 @@ def main():
         entry['run_rc']=proc.returncode
         entry['pass']='PASS' in (out/(name+'-run.log')).read_text(errors='replace') and proc.returncode==0
         record['tests'][name]=entry
-        if not entry['pass']:raise SystemExit(name+' failed; see '+str(out/(name+'-run.log')))
+        if not entry['pass']:
+            text=(out/(name+'-run.log')).read_text(errors='replace')
+            raise SystemExit(f"{name} failed rc={proc.returncode}; see {out/(name+'-run.log')}; log={text[-4000:]!r}")
     record['pass']=True
     (out/'result.json').write_text(json.dumps(record,indent=2)+'\n')
     print('PASS: maintenance host suite ('+', '.join(wanted)+')')
