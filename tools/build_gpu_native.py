@@ -136,5 +136,9 @@ def main():
         archive=out/'libEldenAdreno830.a';subprocess.run(['xcrun','ar','rcs',str(archive),*[str(out/(p.stem+'.o')) for p in sources]],check=True)
         report['archive_sha256']=sha(archive)
     (out/'result.json').write_text(json.dumps(report,indent=2)+'\n')
-    if not ok:raise SystemExit(1)
+    if not ok:
+        for _name,_item in results.items():
+            if not _item['warnings_reviewed']:
+                print('UNREVIEWED_WARNING',_name,'warnings',_item['warnings'],'source_sha256',_item['source_sha256'],'sites',json.dumps(_item['warning_sites'],sort_keys=True),flush=True)
+        raise SystemExit(1)
 if __name__=='__main__':main()
