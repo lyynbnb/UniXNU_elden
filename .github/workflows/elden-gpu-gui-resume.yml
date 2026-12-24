@@ -367,7 +367,7 @@ jobs:
       uses: actions/cache/save@v4
       with:
         path: inputs/rust-cache
-        key: ${{ steps.rustcache.outputs.cache-primary-key }}
+        key: gpu-rust-v1-${{ hashFiles('config/inputs/gpu-metal-vulkan-inputs-624bab.json', 'config/inputs/build-adreno-metal-bridge.py', 'config/gpu-cargo.lock') }}
     - name: Upload GPU GUI boot artifact
       uses: actions/upload-artifact@v4
       with:
