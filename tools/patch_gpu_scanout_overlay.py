@@ -294,8 +294,6 @@ private:
         const size_t page=(size_t)getpagesize(),row=half?(size_t)frame.width*8:(size_t)frame.width*4;
         if(!frame.base || ((uintptr_t)frame.base&(page-1)) || frame.width!=scanout_.width || frame.height!=scanout_.height ||
            frame.stride<row || frame.stride*(frame.height-1)+row>frame.bytes) return kBadFrame;
-        id<MTLBuffer> d=stagingBuffer();
-        if(!d || !d.contents) return kNoResource;
         static uint32_t fallbackCodes[65536];
         const uint32_t *codes=nullptr;
         if(half) {
@@ -307,10 +305,13 @@ private:
                 codes=fallbackCodes;
             }
         }
-        CpuJob job={reinterpret_cast<const uint8_t *>(frame.base),reinterpret_cast<uint8_t *>(d.contents),frame.stride,scanout_.stride,
+        CpuJob job={reinterpret_cast<const uint8_t *>(frame.base),reinterpret_cast<uint8_t *>(scanout_.base),frame.stride,scanout_.stride,
                     frame.width,frame.format,codes};
-        for(uint32_t y=0;y<frame.height;++y) cpuRow(&job,y);
-        copyStagingToScanout(d);
+        for(uint32_t y=0;y<frame.height;++y) {
+            if(scanout_.overlayRows && y>=scanout_.overlayFirst && y-scanout_.overlayFirst<scanout_.overlayRows) continue;
+            cpuRow(&job,y);
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
         lastCommandStatus=-2;lastCommandError=0;
         return kOk;
     }
