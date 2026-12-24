@@ -305,6 +305,19 @@ def verify_filesystem(raw,out):
 
 def build_data_seed():
     out = POST / 'data'
+    # Reuse a prebuilt/cached seed only if its report and packed hash are consistent.
+    if (out / 'data.packed').is_file() and (out / 'result.json').is_file():
+        try:
+            rep = json.loads((out / 'result.json').read_text())
+            if (rep.get('expanded_bytes') == DATA_BYTES
+                    and rep.get('packed_bytes') == (out / 'data.packed').stat().st_size
+                    and rep.get('packed_sha256') == sha(out / 'data.packed')
+                    and int(rep.get('extent_count', 999999)) <= 65536):
+                print(f"[*] 110G seed reused: packed={rep['packed_bytes']} bytes "
+                      f"extents={rep['extent_count']} raw_sha={rep['raw_sha256'][:16]}", flush=True)
+                return out
+        except Exception as exc:
+            print(f"[!] ignoring invalid cached 110G seed: {exc}", flush=True)
     if out.exists():
         shutil.rmtree(out)
     run([sys.executable, '-B', ROOT / 'tools/build_v91_data_seed.py',
@@ -647,6 +660,10 @@ def build_ramblock():
     # no SHNGDATA magic, so old filesystem bytes at window block 0 must not veto
     # the reviewed first initialization (edi/edb are still required).
     pp = src_dir / 'PersistOverlay.h'; pt = pp.read_text()
+    pt = once(pt,
+              'extern "C" int native_ufs_store_initialize_allowed(void) __attribute__((weak));',
+              'extern "C" int native_ufs_store_initialize_allowed(void) __attribute__((weak_import));',
+              'initialize provider weak reference')
     old_zero = ('      unsigned nonzero=0;for(unsigned i=0;i<kBlock;i++)nonzero|=block[i];\n'
                 '      if(header!=1 || nonzero)return Open::Failed;')
     pt = once(pt, old_zero, '      // No SHNGDATA magic (header==1): safe to initialize the reviewed pool.\n'
@@ -1154,6 +1171,9 @@ def main():
     POST.mkdir(parents=True, exist_ok=True)
     patch_files()
     data = build_data_seed()
+    if '--seed-only' in sys.argv:
+        print('[*] seed-only done', flush=True)
+        return
     build_ufs()
     build_ramblock()
     build_keyevents()

@@ -531,7 +531,42 @@ jobs:
           print(json.dumps(cfg, indent=2))
           PY
 
+      - name: Restore clean-gui build cache (skip ~30 min rebuild on retries)
+        id: cleancache
+        if: ${{ inputs.variant == 'gui' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: out/clean-gui
+          key: elden-clean-gui-${{ inputs.runner_label }}-001054a-v1
+
+      - name: Restore 110G seed cache
+        id: seedcache
+        if: ${{ inputs.variant == 'gui' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: out/clean-gui/post110g/data
+          key: elden-seed110g-v1
+
+      - name: Start 110G seed build in background
+        if: ${{ inputs.variant == 'gui' && steps.seedcache.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/seedroot
+          mkdir -p /tmp/seedroot
+          git archive HEAD | tar -x -C /tmp/seedroot
+          mkdir -p /tmp/seedroot/inputs /tmp/seedroot/out/clean-gui
+          ln -s "$GITHUB_WORKSPACE/inputs/21H461" /tmp/seedroot/inputs/21H461
+          curl -fsSL --retry 3 -o /tmp/seedroot/tools/postbuild_110g.py \
+            "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/tools/postbuild_110g.py?t=$(date +%s)"
+          (
+            cd /tmp/seedroot
+            nohup "$GITHUB_WORKSPACE/.venv/bin/python" -B tools/postbuild_110g.py --seed-only > /tmp/seed110g-bg.log 2>&1 &
+            echo $! > /tmp/seed110g.pid
+          )
+          echo "background seed pid: $(cat /tmp/seed110g.pid)"
+
       - name: Build boot via tools/build_clean.py
+        if: ${{ inputs.variant != 'gui' || steps.cleancache.outputs.cache-hit != 'true' }}
         env:
           VARIANT: ${{ inputs.variant }}
           JOBS: ${{ inputs.jobs }}
@@ -546,6 +581,30 @@ jobs:
             --jobs "$JOBS"
           df -h /
 
+      - name: Save clean-gui build cache
+        if: ${{ inputs.variant == 'gui' && steps.cleancache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: out/clean-gui
+          key: elden-clean-gui-${{ inputs.runner_label }}-001054a-v1
+
+      - name: Wait for background 110G seed build
+        if: ${{ inputs.variant == 'gui' && steps.seedcache.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          PID="$(cat /tmp/seed110g.pid)"
+          while kill -0 "$PID" 2>/dev/null; do sleep 10; done
+          mkdir -p out/clean-gui/post110g
+          cp -a /tmp/seed110g-bg.log out/clean-gui/post110g/seed-bg.log || true
+          tail -60 /tmp/seed110g-bg.log || true
+          test -f /tmp/seedroot/out/clean-gui/post110g/data/data.packed
+          test -f /tmp/seedroot/out/clean-gui/post110g/data/result.json
+          rm -rf out/clean-gui/post110g/data
+          cp -a /tmp/seedroot/out/clean-gui/post110g/data out/clean-gui/post110g/data
+          if [ -f /tmp/seedroot/out/clean-gui/post110g/seed110g.log ]; then
+            cp -a /tmp/seedroot/out/clean-gui/post110g/seed110g.log out/clean-gui/post110g/seed110g.log
+          fi
+
       # 110 GiB persistent APFS Data inside the existing 128 GiB ipados
       # partition (no GPT/Android changes).  Checkout is pinned to 001054a, so
       # fetch the post-build script from main instead of the checked-out tree.
@@ -559,6 +618,14 @@ jobs:
             "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/tools/postbuild_110g.py?t=$(date +%s)"
           .venv/bin/python -B tools/postbuild_110g.py
           df -h /
+
+      - name: Save 110G seed cache
+        if: ${{ always() && inputs.variant == 'gui' && steps.seedcache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: out/clean-gui/post110g/data
+          key: elden-seed110g-v1
 
       - name: Verify outputs and write job summary
         env:
