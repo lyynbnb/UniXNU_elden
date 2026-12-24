@@ -224,6 +224,16 @@ def patch_files():
         "if out.exists() or str(source).startswith('/dev/'):raise RuntimeError('Use an original OS image and a new output directory')\n    size_bytes=a.size_mib<<20",
         'seed size_bytes')
     t = once(t, "'-size','512m'", "'-size',f'{a.size_mib}m'", 'seed hdiutil size')
+    t = once(t, "image=out/'formatted.cdr'", "image=out/'formatted.sparsebundle'", 'seed sparsebundle path')
+    t = once(t, "'-type','UDTO'", "'-type','SPARSEBUNDLE'", 'seed sparsebundle type')
+    old_attach = ("def attach(image,mount):\n"
+        "    info=plistlib.loads(subprocess.check_output(['hdiutil','attach','-readonly' if mount.name=='verify-mount' or mount.name=='os-mount' else '-readwrite','-nobrowse','-owners','off','-imagekey','diskimage-class=CRawDiskImage','-mountpoint',str(mount),'-plist',str(image)]))")
+    new_attach = ("def attach(image,mount):\n"
+        "    args=['hdiutil','attach','-readonly' if mount.name=='verify-mount' or mount.name=='os-mount' else '-readwrite','-nobrowse','-owners','off']\n"
+        "    if not str(image).endswith('.sparsebundle'):args+=['-imagekey','diskimage-class=CRawDiskImage']\n"
+        "    args+=['-mountpoint',str(mount),'-plist',str(image)]\n"
+        "    info=plistlib.loads(subprocess.check_output(args))")
+    t = once(t, old_attach, new_attach, 'seed attach sparsebundle')
     t = once(t, "retag_copy(image,raw,old_uuid,profile['volume_uuid'])", "retag_copy(image,raw,old_uuid,profile['volume_uuid'],size_bytes)", 'seed retag call')
     start = t.index('def retag_copy('); end = t.index('def verify_tree(')
     fast_retag = '''def _data_extents(fd, size):
@@ -249,8 +259,45 @@ def patch_files():
 
 
 def retag_copy(source,dest,old_uuid,new_uuid,expected_bytes):
-    if source.stat().st_size!=expected_bytes or dest.exists() or not source.is_file():raise RuntimeError('Unexpected source image size')
+    if dest.exists():raise RuntimeError('Seed output already exists')
     old=uuid.UUID(old_uuid).bytes;new=uuid.UUID(new_uuid).bytes;changed=[];zero=bytes(4096)
+    def retag_block(block,at):
+        if block[32:36]!=b'APSB':return block
+        if struct.unpack_from('<I',block,24)[0]&0xffff!=13 or block[240:256]!=old or not struct.unpack_from('<Q',block,264)[0]&1 or fletcher(block)!=struct.unpack_from('<Q',block)[0]:raise RuntimeError('Unexpected, encrypted or corrupt APFS superblock')
+        data=bytearray(block);data[240:256]=new;struct.pack_into('<Q',data,0,fletcher(data));changed.append(at)
+        return bytes(data)
+    if source.is_dir():
+        # A SPARSEBUNDLE formats a 206 GiB APFS container without allocating a
+        # 206 GiB flat .cdr on the GitHub runner. Expand only allocated bands
+        # into a sparse raw file so pack()/fsck_apfs use the existing path.
+        info=plistlib.loads((source/'Info.plist').read_bytes())
+        band_size=int(info.get('band-size',info.get('band_size',8<<20)))
+        size=int(info.get('size',expected_bytes))
+        if size!=expected_bytes or band_size<=0 or band_size%4096:raise RuntimeError('Unexpected sparsebundle geometry')
+        bands=source/'bands'
+        if not bands.is_dir():raise RuntimeError('Sparsebundle bands missing')
+        with dest.open('xb') as target:
+            target.truncate(size)
+            for bf in sorted((p for p in bands.iterdir() if p.is_file()),key=lambda p:int(p.name,16)):
+                idx=int(bf.name,16);base=idx*band_size
+                if base>=size:continue
+                data=bf.read_bytes()
+                if len(data)>band_size:raise RuntimeError('Sparsebundle band too large')
+                run_at=None;run=bytearray()
+                for off in range(0,len(data),4096):
+                    block=bytes(data[off:off+4096])
+                    if len(block)<4096:block+=zero*(4096-len(block))
+                    at=base+off
+                    if block==zero:continue
+                    block=retag_block(block,at)
+                    if run_at is None or run_at+len(run)!=at:
+                        if run:target.seek(run_at);target.write(run)
+                        run_at=at;run=bytearray()
+                    run.extend(block)
+                if run:target.seek(run_at);target.write(run)
+        if not changed:raise RuntimeError('No volume superblock found')
+        return changed
+    if source.stat().st_size!=expected_bytes or not source.is_file():raise RuntimeError('Unexpected source image size')
     fd=None
     try:
         fd=os.open(source,os.O_RDONLY);size=os.fstat(fd).st_size
@@ -264,10 +311,8 @@ def retag_copy(source,dest,old_uuid,new_uuid,expected_bytes):
                     for i in range(0,len(buf),4096):
                         block=bytes(buf[i:i+4096])
                         if block==zero:continue
-                        if block[32:36]==b'APSB':
-                            if struct.unpack_from('<I',block,24)[0]&0xffff!=13 or block[240:256]!=old or not struct.unpack_from('<Q',block,264)[0]&1 or fletcher(block)!=struct.unpack_from('<Q',block)[0]:raise RuntimeError('Unexpected, encrypted or corrupt APFS superblock')
-                            data=bytearray(block);data[240:256]=new;struct.pack_into('<Q',data,0,fletcher(data));block=bytes(data);changed.append(pos+i)
-                            buf[i:i+4096]=block
+                        block=retag_block(block,pos+i)
+                        buf[i:i+4096]=block
                     i=0
                     while i<len(buf):
                         if bytes(buf[i:i+4096])==zero:i+=4096;continue
