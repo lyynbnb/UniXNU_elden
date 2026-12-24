@@ -122,7 +122,7 @@ jobs:
           /usr/local/Cellar/llvm@20
           /usr/local/opt/lld@20
           /usr/local/opt/llvm@20
-        key: brew-llvm20-lld20-macos-26-arm64-v1
+        key: brew-llvm20-lld20-${{ runner.os }}-${{ runner.arch }}-v1
     - name: Assemble LLVM 20 toolchain dir (clang + llvm-objcopy + llvm-lib + llvm-rc + lld-link)
       run: |
         set -euo pipefail
@@ -168,7 +168,7 @@ jobs:
           /usr/local/Cellar/llvm@20
           /usr/local/opt/lld@20
           /usr/local/opt/llvm@20
-        key: brew-llvm20-lld20-macos-26-arm64-v1
+        key: brew-llvm20-lld20-${{ runner.os }}-${{ runner.arch }}-v1
     - name: Install Bison 3.8 for Turnip
       run: |
         set -euo pipefail
@@ -183,7 +183,7 @@ jobs:
         path: |
           .venv
           inputs/pydeps
-        key: gpu-py-${{ runner.os }}-macos26arm64-${{ hashFiles('requirements-build.txt') }}
+        key: gpu-py-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('requirements-build.txt') }}
     - name: Create Python 3.12 venv and install build dependencies
       if: steps.pycache.outputs.cache-hit != 'true'
       run: |
