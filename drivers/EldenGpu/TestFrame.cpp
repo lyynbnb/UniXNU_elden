@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
-void IOLog(const char *,...);
+void IOLog(const char *,...) {}
 #define CHECK(x) do{if(!(x))std::abort();}while(0)
 using IOReturn=int;using wait_result_t=int;
 enum{kIOReturnSuccess=0,kIOReturnUnsupported=1,kIOReturnNotPermitted=2,kIOReturnNotReady=3,kIOReturnTimeout=4,kIOReturnNoMemory=5,kIOReturnBadArgument=6,kIOReturnAborted=7,THREAD_AWAKENED=0,THREAD_TIMED_OUT=1,THREAD_INTERRUPTED=2,THREAD_ABORTSAFE=3,kMillisecondScale=1000000,kIOMapAnywhere=0};
