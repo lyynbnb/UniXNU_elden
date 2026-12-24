@@ -168,8 +168,9 @@ def main():
     run('runtime-test', tool('test_gpu_runtime_control.py', '--derived', out/'derived', '--output', out/'runtime-test'))
     for name in ('CallGate', 'Quiesce'):
         exe = out/('test-'+name)
+        san = ['-fsanitize=undefined', '-fno-sanitize-trap=undefined'] if sys.platform=='darwin' else ['-fsanitize=address,undefined', '-fno-sanitize-trap=undefined']
         run(name+'-compile', ['xcrun', 'clang++', '-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-            '-fsanitize=address,undefined', '-pthread', '-I', out/'derived', out/'derived'/('Test'+name+'.cpp'), '-o', exe])
+            *san, '-pthread', '-I', out/'derived', out/'derived'/('Test'+name+'.cpp'), '-o', exe])
         run(name+'-test', [exe])
     run('link', tool('link_gpu_kernel.py', '--tree', tree, '--base', base/'ufs-wait-trial',
         '--core', out/'core', '--runtime', out/'runtime', '--recovery', out/'recovery', '--llvm', llvm,

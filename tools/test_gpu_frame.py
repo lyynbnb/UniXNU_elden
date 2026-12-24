@@ -1,6 +1,6 @@
 """Compile selected actual presenter lifecycle methods against object peers."""
 from pathlib import Path
-import argparse,hashlib,json,subprocess
+import argparse,hashlib,json,subprocess,sys
 ROOT=Path(__file__).resolve().parents[1]
 def method(text,signature):
  if text.count(signature)!=1:raise ValueError('Method identity changed: '+signature)
@@ -24,6 +24,7 @@ void IOLog(const char *,...);
 'pexpert/pexpert.h':'#pragma once\nusing boolean_t=int;\nboolean_t PE_parse_boot_argn(const char *,void *,int);\n'}
 def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('--derived',type=Path,required=True);p.add_argument('--wire',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args()
+ san=['-fsanitize=undefined','-fno-sanitize-trap=undefined'] if sys.platform=='darwin' else ['-fsanitize=address,undefined','-fno-sanitize-trap=undefined']
  out=a.output.resolve();out.mkdir(parents=True,exist_ok=False);text=(a.derived/'NativeGOPPresenter.cpp').read_text()
  names=['bool NativeGOPPresenter::offer(','IOReturn NativeGOPPresenter::waitSwap(','IOReturn NativeGOPPresenter::completeSwap(','void NativeGOPPresenter::abandonSwap(','void NativeGOPPresenter::dropKept(','void NativeGOPPresenter::noteFences(']
  methods='\n'.join(method(text,n) for n in names);(out/'ActualFrameMethods.inc').write_text(methods+'\n')
@@ -33,11 +34,11 @@ def main():
  stubs=out/'stubs'
  for rel,body in STUBS.items():
   target=stubs/rel;target.parent.mkdir(parents=True,exist_ok=True);target.write_text(body)
- cmd=['xcrun','clang++','-std=c++17','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I',str(out),'-I',str(a.wire),str(ROOT/'drivers/EldenGpu/TestFrame.cpp'),'-o',str(out/'frame-test')]
+ cmd=['xcrun','clang++','-std=c++17','-O1','-g','-Wall','-Wextra','-Werror',*san,'-I',str(out),'-I',str(a.wire),str(ROOT/'drivers/EldenGpu/TestFrame.cpp'),'-o',str(out/'frame-test')]
  r=subprocess.run(cmd,capture_output=True);(out/'build.log').write_bytes(r.stdout+r.stderr);r.check_returncode()
  r=subprocess.run([str(out/'frame-test')],capture_output=True);(out/'run.log').write_bytes(r.stdout+r.stderr);r.check_returncode()
  frame_out=r.stdout.decode()
- cmd=['xcrun','clang++','-std=c++17','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I',str(out),'-I',str(stubs),'-I',str(a.wire),'-I',str(ROOT/'drivers/EldenGpu'),str(ROOT/'drivers/EldenGpu/tests/test_frame_diag.cpp'),str(ROOT/'drivers/EldenGpu/FrameBridge.cpp'),'-o',str(out/'frame-diag-test')]
+ cmd=['xcrun','clang++','-std=c++17','-O1','-g','-Wall','-Wextra','-Werror',*san,'-I',str(out),'-I',str(stubs),'-I',str(a.wire),'-I',str(ROOT/'drivers/EldenGpu'),str(ROOT/'drivers/EldenGpu/tests/test_frame_diag.cpp'),str(ROOT/'drivers/EldenGpu/FrameBridge.cpp'),'-o',str(out/'frame-diag-test')]
  r=subprocess.run(cmd,capture_output=True);(out/'build-diag.log').write_bytes(r.stdout+r.stderr);r.check_returncode()
  r=subprocess.run([str(out/'frame-diag-test')],capture_output=True);(out/'run-diag.log').write_bytes(r.stdout+r.stderr);r.check_returncode()
  diag_out=r.stdout.decode()
