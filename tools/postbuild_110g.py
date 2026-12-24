@@ -1014,6 +1014,16 @@ def patch_boot_image(boot_dir: Path):
     files = boot_dir / 'files'
     kernel = (files / 'EFI/UniXNU/Payloads/kernel.macho').read_bytes()
     adt = (files / 'EFI/UniXNU/Payloads/kernel.macho.adt').read_bytes()
+    # The 110 GiB seed cannot be dense-expanded into the boot window.  Use
+    # DarwinBoot's PackedRAMDisk handoff (NativeRamBlock already accepts the
+    # DBRDISK1 sparse format) instead of RAMDisk; the 32-byte ADT property
+    # name field is rewritten in place, so file size and layout do not change.
+    if adt.count(b'RAMDisk\x00') != 1 or adt.count(b'PackedRAMDisk\x00') != 0:
+        raise RuntimeError('Unexpected ADT RAMDisk property count')
+    adt_i = adt.find(b'RAMDisk\x00')
+    if struct.unpack_from('<I', adt, adt_i + 32)[0] != 16 or b'memory-map' not in adt[max(0, adt_i - 80):adt_i]:
+        raise RuntimeError('Unexpected ADT RAMDisk property location')
+    adt = adt[:adt_i] + b'PackedRAMDisk'.ljust(32, b'\0') + adt[adt_i + 32:]
     trust = (files / 'EFI/UniXNU/Payloads/kernel.macho.trustcache').read_bytes()
     loader = (files / 'EFI/UniXNU/EldenPayloadLoader.efi').read_bytes()
     data = (files / 'EFI/UniXNU/Payloads/data.packed').read_bytes()
@@ -1089,6 +1099,20 @@ def patch_boot_image(boot_dir: Path):
     import io
     sys.path.insert(0, str(ROOT / 'tools'))
     from boot_formats import Fat
+    fat_probe = Fat(bytes(fat))
+    adt_cl = fat_probe.root_cluster
+    for part in 'EFI/UniXNU/Payloads/kernel.macho.adt'.split('/'):
+        adt_cl, adt_sz, adt_flags = fat_probe.directory(adt_cl)[part.casefold()]
+    if adt_flags & 0x10 or adt_sz != len(adt):
+        raise RuntimeError('Unexpected ADT directory entry')
+    adt_off = 0; adt_cur = adt_cl
+    while adt_off < len(adt):
+        o = fat_probe.first_data + (adt_cur - 2) * fat_probe.cluster_bytes
+        n = min(fat_probe.cluster_bytes, len(adt) - adt_off)
+        fat[o:o + n] = adt[adt_off:adt_off + n]
+        adt_off += n
+        if adt_off < len(adt):
+            adt_cur = struct.unpack_from('<H', fat, fat_probe.reserved * fat_probe.bps + adt_cur * 2)[0]
     fat_view = Fat(bytes(fat))
     for name, blob in [('EFI/UniXNU/Payloads/data.packed', data),
                        ('EFI/UniXNU/Payloads/kernel.macho.adt', adt),
@@ -1178,6 +1202,8 @@ def patch_boot_image(boot_dir: Path):
         'hardware_tested': False,
         'device_operation': False,
         'persistent_data_110g': True,
+        'keep_packed_data': True,
+        'adt_ramdisk_property': 'PackedRAMDisk',
         'boot_args_bytes': len(cfg['entry'][0]['args'].encode()),
         'data_packed_sha256': hashlib.sha256(data).hexdigest(),
         'data_expanded_bytes': DATA_BYTES,
