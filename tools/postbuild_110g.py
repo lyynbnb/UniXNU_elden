@@ -437,44 +437,53 @@ def make_archive(out_ar: Path, members: list[tuple[str, bytes]]):
 
 
 def build_ufs():
-    recs = load_native_results()
-    job = find_job(recs, 'NativeUfs.cpp')
-    cmd = list(job['command'])
+    # Compile the gui-build ShengUfs unit, not the older native v91 source.
+    # The GUI link replaces the native archive's ShengUfs.o with the gui unit's
+    # ShengUfs.o.  The gui unit is built from v93-fbwc's EldenSdamRecovery.inc,
+    # which exports _elden_smp_framebuffer_ready required by gui EldenDisplayGlue.o.
+    # Using the native v91 source here silently drops that symbol at relink.
+    units = json.loads((OUT / 'units/result.json').read_text())['units']
+    if 'ShengUfs' not in units:
+        raise RuntimeError(f'ShengUfs current unit missing: {sorted(units)}')
+    row = units['ShengUfs']
+    cmd = list(row['command'])
     ov = overlay_for(cmd)
-    src = None
-    def find(nodes):
-        nonlocal src
-        for n in nodes:
-            if n.get('type') == 'file' and Path(n['name']).name == 'NativeUfs.cpp':
-                src = Path(n['external-contents']); return True
-            if 'contents' in n and find(n['contents']): return True
-        return False
-    if not find(ov['roots']) or not src or not src.is_file():
-        raise RuntimeError('NativeUfs.cpp source not found in native overlay')
     src_dir = POST / 'ufs_src'
     if src_dir.exists(): shutil.rmtree(src_dir)
     src_dir.mkdir(parents=True)
-    # copy the provider folders' sources (NativeUfs.cpp + RootCommands.h),
-    # plus every 001054a driver-patch file (.inc headers)
+    # Stage every file from the gui unit's icon-fault-trace-20261111/src
+    # provider tree (NativeUfs.cpp, RootCommands.h, Root*.h, Elden*.inc,
+    # and the v93 EldenSdamRecovery.inc). All are hash-pinned by the unit's
+    # closed VFS overlay; copy their exact staged provider bytes.
+    prefix = '/research/icon-fault-trace-20261111/src/'
     found = {}
     def find_all(nodes):
         for n in nodes:
-            if n.get('type') == 'file' and Path(n['name']).name in ('NativeUfs.cpp', 'RootCommands.h'):
-                found[Path(n['name']).name] = Path(n['external-contents'])
+            if n.get('type') == 'file':
+                name = n.get('name', '')
+                if prefix in name:
+                    bn = Path(name).name
+                    source = Path(n['external-contents'])
+                    if bn in found and found[bn] != source:
+                        raise RuntimeError(f'conflicting gui UFS providers for {bn}: {found[bn]} vs {source}')
+                    found[bn] = source
             if 'contents' in n: find_all(n['contents'])
     find_all(ov['roots'])
-    if 'NativeUfs.cpp' not in found or 'RootCommands.h' not in found:
-        raise RuntimeError(f'UFS provider sources missing: {found}')
-    for p in found.values():
-        if not p.is_file(): raise RuntimeError(f'UFS provider source missing: {p}')
-        for sibling in p.parent.iterdir():
-            if sibling.is_file(): shutil.copyfile(sibling, src_dir / sibling.name)
+    for required in ('NativeUfs.cpp', 'RootCommands.h', 'EldenSdamRecovery.inc'):
+        if required not in found or not found[required].is_file():
+            raise RuntimeError(f'gui ShengUfs provider missing {required}: {found}')
+    for name, source in found.items():
+        shutil.copyfile(source, src_dir / name)
+    print(f'[*] staged {len(found)} gui ShengUfs provider files from units overlay; '
+          f'EldenSdamRecovery.inc sha={sha(src_dir / "EldenSdamRecovery.inc")[:16]}', flush=True)
     for f in (ROOT / 'scripts/driver-patches').iterdir():
-        # Provider siblings (e.g. profiles/v91/sources/usb/EldenSdamRecovery.inc)
-        # are the exact 001054a sources NativeUfs.cpp compiles; never shadow
-        # them with the older repo-root driver-patches copy.
+        # Keep the gui unit's pinned provider copy when present (notably the
+        # v93 EldenSdamRecovery.inc); add Data Store .inc files the provider
+        # folder does not carry.
         if f.is_file() and not (src_dir / f.name).exists():
             shutil.copyfile(f, src_dir / f.name)
+    if b'elden_smp_framebuffer_ready' not in (src_dir / 'EldenSdamRecovery.inc').read_bytes():
+        raise RuntimeError('gui UFS source lacks elden_smp_framebuffer_ready')
     run([sys.executable, ROOT / 'scripts/patch-elden-data-store.py', '--ufs', src_dir], cwd=ROOT)
 
     # 110G guard in EldenSdamRecovery.inc
@@ -590,7 +599,9 @@ static int eldenDataStoreSync(void){
     run(c, cwd=compile_cwd(c, ov2), log=POST / 'ShengUfs.log')
     if b'elden_data_rpc_ready' not in new_obj.read_bytes():
         raise RuntimeError('ShengUfs.o missing persistent Data code')
-    print('[*] compiled ShengUfs.o with ELDEN_DATA_STORE=1', flush=True)
+    if b'elden_smp_framebuffer_ready' not in new_obj.read_bytes():
+        raise RuntimeError('ShengUfs.o missing _elden_smp_framebuffer_ready required by gui EldenDisplayGlue.o')
+    print('[*] compiled ShengUfs.o with ELDEN_DATA_STORE=1 (+framebuffer_ready export)', flush=True)
 
     # Compile EldenPersistentData C objects
     inputs = json.loads((INPUTS / 'inputs.json').read_text())
