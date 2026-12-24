@@ -413,7 +413,7 @@ def make_archive(out_ar: Path, members: list[tuple[str, bytes]]):
     for name, data in members:
         (folder / name).write_bytes(data)
     ar = ar_tool()
-    cmd = [ar, 'rcs', out_ar.name, *[n for n, _ in members]]
+    cmd = [ar, 'rcs', str(out_ar), *[n for n, _ in members]]
     if ar.name.startswith('llvm-ar'):
         cmd.insert(1, '--format=darwin')
     run(cmd, cwd=folder, env={'ZERO_AR_DATE': '1'})
