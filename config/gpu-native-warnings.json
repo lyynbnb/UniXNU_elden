@@ -158,6 +158,30 @@
           }
         ],
         "review": "Derived ABI v2 + OPT-E1 source (AbiParitySource.py); same three upstream sites reviewed on the tree file, shifted by inserted blocks."
+      },
+      {
+        "source_sha256": "06f415d693db3f73342b7cb1a0709a6de2df2c38300d271e47ca2753fdb2ddbc",
+        "sites": [
+          {
+            "file": "NativeGpuTrace.inc",
+            "line": 26,
+            "group": "-Wsign-conversion",
+            "file_sha256": "a40dec1c2b6228b026a0de27cb0a16090c972b2a568ac963445a619f1f99fe57"
+          },
+          {
+            "file": "NativeAdrenoPublish.cpp",
+            "line": 814,
+            "group": "-Wsign-conversion",
+            "file_sha256": "06f415d693db3f73342b7cb1a0709a6de2df2c38300d271e47ca2753fdb2ddbc"
+          },
+          {
+            "file": "NativeAdrenoPublish.cpp",
+            "line": 819,
+            "group": "-Wsign-conversion",
+            "file_sha256": "06f415d693db3f73342b7cb1a0709a6de2df2c38300d271e47ca2753fdb2ddbc"
+          }
+        ],
+        "review": "Derived ABI v2 + OPT-E1 + maintenance/gated-publisher source; same reviewed upstream sign-conversion sites shifted by inserted blocks."
       }
     ]
   },
