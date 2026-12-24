@@ -1,0 +1,64 @@
+name: Extract iPadOS 17 wallpaper PNG overlay
+on:
+  workflow_dispatch:
+jobs:
+  wallpaper:
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    env:
+      IPSW_URL: https://updates.cdn-apple.com/2025SpringFCS/fullrestores/122-77166/DCA6CFE8-90E9-4B92-880D-3DE171798E40/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw
+      SHA_IPSW_DMG: 3f99b859c9728379110b66657c7b15285bcb1925ad8b5726542e2cdcf8b1028d
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: build206
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install lzfse
+        run: pip install lzfse
+      - name: Download IPSW and extract OS.dmg
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/21H461"
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o "$RUNNER_TEMP/21H461.ipsw" "$IPSW_URL"
+          ls -lh "$RUNNER_TEMP/21H461.ipsw"
+          python3 - <<'PY'
+          import hashlib, os, shutil, zipfile
+          from pathlib import Path
+          z = zipfile.ZipFile(os.environ["RUNNER_TEMP"] + "/21H461.ipsw")
+          dmg = Path(os.environ["RUNNER_TEMP"]) / "21H461" / "OS.dmg"
+          with z.open("044-76040-038.dmg") as src, open(dmg, "wb") as dst:
+              shutil.copyfileobj(src, dst, 1 << 24)
+          z.close()
+          Path(os.environ["RUNNER_TEMP"] + "/21H461.ipsw").unlink()
+          h = hashlib.sha256()
+          with dmg.open("rb") as f:
+              for b in iter(lambda: f.read(1 << 24), b""): h.update(b)
+          got = h.hexdigest(); print("OS.dmg:", dmg.stat().st_size, got, flush=True)
+          assert got == os.environ["SHA_IPSW_DMG"], got
+          PY
+      - name: Decode OS.raw
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/empty"
+          python3 tools/legacy-workbench/extract_root_apfs.py \
+            --input "$RUNNER_TEMP/21H461/OS.dmg" \
+            --expected-sha256 "$SHA_IPSW_DMG" \
+            --output "$RUNNER_TEMP/OS.raw" \
+            --pydeps "$RUNNER_TEMP/empty"
+          rm -f "$RUNNER_TEMP/21H461/OS.dmg"
+          df -h /
+      - name: Mount OS.raw and build wallpaper PNG overlay
+        run: |
+          set -euo pipefail
+          MNT="$RUNNER_TEMP/os-mnt"; mkdir -p "$MNT"
+          hdiutil attach -readonly -nobrowse -owners off -imagekey diskimage-class=CRawDiskImage -mountpoint "$MNT" "$RUNNER_TEMP/OS.raw"
+          python3 profiles/v91/reconstruction/tree/scripts/make-wallpaper-overlay.py "$MNT" "$GITHUB_WORKSPACE/wallpaper-overlay"
+          ls -lh wallpaper-overlay
+          hdiutil detach "$MNT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elden-wallpaper-overlay-v1
+          path: wallpaper-overlay/
+          if-no-files-found: error
