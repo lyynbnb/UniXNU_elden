@@ -318,6 +318,12 @@ jobs:
     - name: Build GPU kernel + userspace chain (public AdrenoMetal a4aa33)
       run: |
         set -euo pipefail
+        chmod +x host/shader-prefix/install/bin/* host/shader-prefix/venv/bin/* 2>/dev/null || true
+        if [ -x host/shader-prefix/install/bin/glslang ] && [ ! -e host/shader-prefix/install/bin/glslangValidator ]; then
+          ln -sfn glslang host/shader-prefix/install/bin/glslangValidator
+        fi
+        ls -la host/shader-prefix/install/bin/glslangValidator host/shader-prefix/venv/bin/meson
+        export PATH="$PWD/host/shader-prefix/install/bin:$PWD/host/shader-prefix/venv/bin:$PWD/inputs/llvm-bin:$PATH"
         # This plain clean GUI baseline has no ufs-wait-trial overlay; expose linked/
         # at that path. build_gpu_recovery retains the baseline ShengUfs.o unchanged,
         # and link_gpu_kernel reuses base/link-command.json for the final GPU link.

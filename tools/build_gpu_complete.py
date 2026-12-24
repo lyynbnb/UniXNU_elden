@@ -30,6 +30,13 @@ def main():
     if sys.platform != 'darwin':
         raise ValueError('Full native build requires macOS/Xcode')
     out = args.output.resolve()
+    args.shader_prefix = args.shader_prefix.resolve()
+    shader_bin = args.shader_prefix/'install/bin'
+    if not (shader_bin/'glslangValidator').exists() and (shader_bin/'glslang').exists():
+        (shader_bin/'glslangValidator').symlink_to('glslang')
+    for tool in (shader_bin/'glslangValidator', shader_bin/'glslang', args.shader_prefix/'venv/bin/meson'):
+        if tool.exists():
+            tool.chmod(tool.stat().st_mode | 0o111)
     if args.resume_userspace and not out.is_dir():
         raise ValueError('Resume requires the existing complete-build directory')
     out.mkdir(parents=True, exist_ok=args.resume_userspace)
