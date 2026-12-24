@@ -615,6 +615,8 @@ jobs:
           path: |
             out/clean-${{ inputs.variant }}/logs/
             out/clean-${{ inputs.variant }}/post110g/*.log
+            out/clean-${{ inputs.variant }}/linked210/link.log
+            out/clean-${{ inputs.variant }}/post110g/link210-inner.log
             out/clean-${{ inputs.variant }}/post110g/summary.json
           if-no-files-found: ignore
           retention-days: 7

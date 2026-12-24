@@ -412,8 +412,11 @@ def make_archive(out_ar: Path, members: list[tuple[str, bytes]]):
     folder.mkdir(parents=True)
     for name, data in members:
         (folder / name).write_bytes(data)
-    ar = ar_tool()
-    cmd = [ar, 'rcs', str(out_ar), *[n for n, _ in members]]
+    # Prefer Apple's ar on the macOS runner so every archive (including the
+    # RamBlock archive, which the link helper does not repack) gets the native
+    # Mach-O table of contents the Xcode linker expects.
+    ar = Path('/usr/bin/ar') if sys.platform == 'darwin' and Path('/usr/bin/ar').exists() else ar_tool()
+    cmd = [str(ar), 'rcs', str(out_ar), *[n for n, _ in members]]
     if ar.name.startswith('llvm-ar'):
         cmd.insert(1, '--format=darwin')
     run(cmd, cwd=folder, env={'ZERO_AR_DATE': '1'})
@@ -818,11 +821,19 @@ def link_kernel():
     helper = ROOT / 'tools/link_current_kernel_210.py'
     helper.write_text(t, newline='\n')
     inputs = json.loads((INPUTS / 'inputs.json').read_text())
-    run([sys.executable, '-B', helper, '--variant', 'gui',
-         '--xnu-objects', OUT / 'xnu/build', '--native-archives', OUT / 'native/archives',
-         '--units', OUT / 'units', '--prelink-repository', OUT / 'dependencies/XnuPrelink',
-         '--original-kernelcache', inputs['original_kernelcache'], '--output', out],
-        cwd=ROOT, log=POST / 'link210.log')
+    try:
+        run([sys.executable, '-B', helper, '--variant', 'gui',
+             '--xnu-objects', OUT / 'xnu/build', '--native-archives', OUT / 'native/archives',
+             '--units', OUT / 'units', '--prelink-repository', OUT / 'dependencies/XnuPrelink',
+             '--original-kernelcache', inputs['original_kernelcache'], '--output', out],
+            cwd=ROOT, log=POST / 'link210.log')
+    except RuntimeError:
+        inner = out / 'link.log'
+        if inner.exists():
+            txt = inner.read_text(errors='replace')
+            print(txt[-12000:], flush=True)
+            shutil.copyfile(inner, POST / 'link210-inner.log')
+        raise
     res = json.loads((out / 'result.json').read_text())
     if sha(out / 'kernel.macho') != res['kernel_sha256']:
         raise RuntimeError('linked kernel sha mismatch')
