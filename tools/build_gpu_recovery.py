@@ -1,6 +1,6 @@
 """Add bounded GPU drain before the qualified UFS/radio shutdown sequence."""
 from pathlib import Path
-import argparse,hashlib,json,subprocess
+import argparse,hashlib,json,subprocess,sys
 from replay_xnu_objects import global_symbols,sections
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def main():
@@ -30,13 +30,19 @@ def main():
     if n.get('type')=='file' and n.get('name','').endswith('/RootCommands.h'):hits.append(n)
     if 'contents' in n:walk(n['contents'])
   walk(overlay['roots'])
-  if len(hits)!=1:raise ValueError('Expected one RootCommands.h in source overlay; found %d'%len(hits))
+  if not hits:raise ValueError('No RootCommands.h in source overlay')
   guard='#if defined(NATIVE_UFS_READ_ONLY) && NATIVE_UFS_READ_ONLY'
-  header=Path(hits[0]['external-contents']).read_text()
-  if header.count(guard)!=3:raise ValueError('Expected three READ_ONLY guards in RootCommands.h')
-  patched=out/'RootCommands.h'
-  patched.write_text(header.replace(guard,'#if 0 /* ELDEN read-write persistent store window */'))
-  hits[0]['external-contents']=str(patched)
+  patched_hits=0
+  for hit_index,hit in enumerate(hits):
+   header=Path(hit['external-contents']).read_text()
+   if header.count(guard)!=3:
+    print('skip overlay RootCommands without three guards:',hit.get('name'),file=sys.stderr)
+    continue
+   patched=out/('RootCommands-%d.h'%hit_index)
+   patched.write_text(header.replace(guard,'#if 0 /* ELDEN read-write persistent store window */'))
+   hit['external-contents']=str(patched)
+   patched_hits+=1
+  if patched_hits==0:raise ValueError('No overlay RootCommands.h had three READ_ONLY guards')
   overlay_rw=out/'source-overlay-rw.json'
   overlay_rw.write_text(json.dumps(overlay,indent=2)+'\n')
   cmd=list(job['command'])
