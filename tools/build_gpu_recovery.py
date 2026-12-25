@@ -8,16 +8,46 @@ def main():
  out=a.output.resolve();out.mkdir(parents=True,exist_ok=False)
  if not (a.base/'source/EldenSdamRecovery.inc').is_file() or not (a.base/'ShengUfs.overlay.json').is_file():
   # A plain GUI clean baseline (no ufs-wait-trial overlay) has no patchable
-  # recovery source tree. Retain the baseline ShengUfs.o byte-for-byte so the
-  # GPU link/recovery stage can still qualify and replace archive members.
-  cmd=json.loads((a.base/'link-command.json').read_text())
-  ufs_arg=next(x for x in cmd if x.startswith('-Wl,-force_load,') and x.endswith('/libShengUfs.a'))
-  archive=Path(ufs_arg.split(',',2)[2])
-  members=subprocess.check_output(['ar','t',str(archive)],text=True).splitlines()
-  if 'ShengUfs.o' not in members:raise ValueError('ShengUfs.o missing from baseline archive')
-  obj=out/'ShengUfs.o';obj.write_bytes(subprocess.check_output(['ar','p',str(archive),'ShengUfs.o']))
-  (out/'result.json').write_text(json.dumps({'passed':True,'object_sha256':sha(obj),'source':'plain-gui-clean-baseline','gpu_quiesce_hook':False},indent=2)+'\n')
-  print('PASS: recovery retained original baseline ShengUfs.o (plain GUI baseline)')
+  # recovery source tree. Recompile the captured ShengUfs.cpp (NativeUfs.cpp)
+  # command with NATIVE_UFS_READ_ONLY=0 so the persistent RAM disk store can
+  # actually open its LUN0 window and write.  All other flags and the frozen
+  # VFS overlay are reused verbatim from the baseline capture.
+  import os
+  base_root=a.base.parent
+  cap=json.loads((base_root/'native/capture.json').read_text())
+  results=json.loads((base_root/'native/build/results.json').read_text())
+  indices=[i for i,rec in enumerate(cap['jobs']) if rec.get('original_object','').endswith('/ShengUfs.o')]
+  if len(indices)!=1:raise ValueError('Expected one ShengUfs job in capture')
+  idx=indices[0];job=results[str(idx)]
+  if job.get('returncode')!=0 or not job.get('accepted'):raise ValueError('Baseline ShengUfs.o was not accepted')
+  old=Path(job['output'])
+  if not old.is_file():raise ValueError('Baseline ShengUfs.o missing')
+  cmd=list(job['command'])
+  if cmd.count('-DNATIVE_UFS_READ_ONLY=1')!=1:
+   raise ValueError('Expected exactly one -DNATIVE_UFS_READ_ONLY=1 in ShengUfs command')
+  cmd[cmd.index('-DNATIVE_UFS_READ_ONLY=1')]='-DNATIVE_UFS_READ_ONLY=0'
+  overlay=base_root/'native/build/source-overlay.json'
+  if '-ivfsoverlay' in cmd:
+   cmd[cmd.index('-ivfsoverlay')+1]=str(overlay)
+  obj=out/'ShengUfs.o'
+  if '-o' not in cmd:raise ValueError('No output flag in ShengUfs command')
+  cmd[cmd.index('-o')+1]=str(obj)
+  cwd=base_root/'native/build/project/records/cpu-guard-20261111/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT'
+  if not cwd.is_dir():raise ValueError('ShengUfs compile cwd missing: '+str(cwd))
+  env=dict(os.environ,**capture.get('environment',{}),CCC_OVERRIDE_OPTIONS='+-Wno-unknown-warning-option')
+  r=subprocess.run(cmd,cwd=cwd,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+  (out/'compile.log').write_bytes(r.stdout)
+  r.check_returncode()
+  before=global_symbols(old);after=global_symbols(obj)
+  defs=lambda x:{k for k,v in x.items() if v[0]&0xe}
+  if defs(after)!=defs(before):raise ValueError('UFS read-write changed exports')
+  if sections(obj).get('__DATA/__mod_init_func')!=sections(old).get('__DATA/__mod_init_func'):
+   raise ValueError('UFS initializer bytes changed')
+  (out/'result.json').write_text(json.dumps({'passed':True,'object_sha256':sha(obj),
+   'source':'plain-gui-clean-baseline+ufs-read-write','gpu_quiesce_hook':False,
+   'ufs_read_only':0,'baseline_object_sha256':sha(old),'command':cmd,'cwd':str(cwd),
+   'new_imports':sorted(set(after)-set(before)),'warnings':r.stdout.count(b'warning:')},indent=2)+'\n')
+  print('PASS: recompiled ShengUfs.o with NATIVE_UFS_READ_ONLY=0 (persistent store window enabled)')
   return
  base=json.loads((a.base/'result.json').read_text());job=base['native_objects']['ShengUfs']
  src=a.base/'source/EldenSdamRecovery.inc'
