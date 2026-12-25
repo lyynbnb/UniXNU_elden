@@ -23,9 +23,14 @@ def main():
   old=Path(job['output'])
   if not old.is_file():raise ValueError('Baseline ShengUfs.o missing')
   cmd=list(job['command'])
-  if cmd.count('-DNATIVE_UFS_READ_ONLY=1')!=1:
-   raise ValueError('Expected exactly one -DNATIVE_UFS_READ_ONLY=1 in ShengUfs command')
-  cmd[cmd.index('-DNATIVE_UFS_READ_ONLY=1')]='-DNATIVE_UFS_READ_ONLY=0'
+  replaced=0
+  for i,x in enumerate(cmd):
+   if x.startswith('-DNATIVE_UFS_READ_ONLY=') or x=='NATIVE_UFS_READ_ONLY=1' and i and cmd[i-1]=='-D':
+    cmd[i]='-DNATIVE_UFS_READ_ONLY=0' if x.startswith('-D') else 'NATIVE_UFS_READ_ONLY=0'
+    replaced+=1
+  if replaced!=1:
+   raise ValueError('Expected exactly one NATIVE_UFS_READ_ONLY define in ShengUfs command; found %d; related=%r' %
+    (replaced,[x for x in cmd if 'READ_ONLY' in x or 'NATIVE_UFS' in x]))
   overlay=base_root/'native/build/source-overlay.json'
   if '-ivfsoverlay' in cmd:
    cmd[cmd.index('-ivfsoverlay')+1]=str(overlay)
