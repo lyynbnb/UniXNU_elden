@@ -39,7 +39,7 @@ def main():
   cmd[cmd.index('-o')+1]=str(obj)
   cwd=base_root/'native/build/project/records/cpu-guard-20261111/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT'
   cwd.mkdir(parents=True,exist_ok=True)
-  env=dict(os.environ,**capture.get('environment',{}),CCC_OVERRIDE_OPTIONS='+-Wno-unknown-warning-option')
+  env=dict(os.environ,**cap.get('environment',{}),CCC_OVERRIDE_OPTIONS='+-Wno-unknown-warning-option')
   r=subprocess.run(cmd,cwd=cwd,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
   (out/'compile.log').write_bytes(r.stdout)
   r.check_returncode()
