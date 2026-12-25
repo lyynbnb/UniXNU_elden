@@ -41,26 +41,23 @@ def reconstruct_512(inp: Path, outdir: Path):
         raise SystemExit('not an APFS container')
     return raw, logical, ext
 
-def copy_sparse_grow(raw: Path, newraw: Path, logical: int):
+def copy_sparse_grow(raw: Path, newraw: Path, logical: int, ext):
+    """Copy only the known data extents from the 512 MiB seed into a large sparse file.
+
+    Do not use SEEK_DATA on the freshly reconstructed source here: on macOS APFS,
+    SEEK_DATA/SEEK_HOLE behavior on a sparse image is not portable and the first
+    attempt produced an invalid raw image.  The source extent table is exact and
+    tiny, so copy those extents directly (same method as make_data_seed_2g.py).
+    """
     newraw.touch(); newraw.chmod(0o600)
     with newraw.open('r+b') as dst, raw.open('rb') as src:
         dst.truncate(logical)
-        fd = src.fileno()
-        pos = 0
-        size = os.fstat(fd).st_size
-        while pos < size:
-            try:
-                ds = os.lseek(fd, pos, os.SEEK_DATA)
-            except OSError:
-                break
-            try:
-                de = os.lseek(fd, ds, os.SEEK_HOLE)
-            except OSError:
-                de = size
-            de = min(de, size)
-            src.seek(ds); dst.seek(ds)
-            dst.write(src.read(de - ds))
-            pos = de
+        for s, count in ext:
+            src.seek(s)
+            chunk = src.read(count)
+            if len(chunk) != count:
+                raise SystemExit(f'short extent read at {s}')
+            dst.seek(s); dst.write(chunk)
 
 def attach_plist(raw: Path):
     info = plistlib.loads(subprocess.check_output([
@@ -162,7 +159,12 @@ def main():
     raw, old_logical, old_ext = reconstruct_512(inp, out)
     newraw = out / f'data{a.gib}g.raw'
     print('growing sparse raw', old_logical, '->', logical, flush=True)
-    copy_sparse_grow(raw, newraw, logical)
+    copy_sparse_grow(raw, newraw, logical, old_ext)
+    with newraw.open('rb') as f:
+        head0 = f.read(4096)
+    if head0[32:36] != b'NXSB' or len(head0) != 4096:
+        raise SystemExit(f'grown raw is not APFS (head32={head0[32:36]!r}, len={len(head0)})')
+    print('grown raw APFS NXSB ok, nx_block_count=', struct.unpack_from('<Q', head0, 40)[0], flush=True)
     info, devs = attach_plist(newraw)
     print('attached', devs, flush=True)
     ok = False
