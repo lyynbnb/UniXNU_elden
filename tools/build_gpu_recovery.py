@@ -46,8 +46,11 @@ def main():
   overlay_rw=out/'source-overlay-rw.json'
   overlay_rw.write_text(json.dumps(overlay,indent=2)+'\n')
   cmd=list(job['command'])
-  if cmd.count('-DNATIVE_UFS_READ_ONLY=1')!=1:
-   raise ValueError('Expected exactly one -DNATIVE_UFS_READ_ONLY=1 in ShengUfs command')
+  ro_values=[]
+  for i,x in enumerate(cmd):
+   if x.startswith('-DNATIVE_UFS_READ_ONLY='):ro_values.append(x.split('=',1)[1])
+   elif x.startswith('NATIVE_UFS_READ_ONLY=') and i and cmd[i-1]=='-D':ro_values.append(x.split('=',1)[1])
+  if ro_values!=['1']:raise ValueError('Expected exactly one NATIVE_UFS_READ_ONLY=1 in ShengUfs command; got %r'%ro_values)
   if '-ivfsoverlay' not in cmd:raise ValueError('No -ivfsoverlay in ShengUfs command')
   cmd[cmd.index('-ivfsoverlay')+1]=str(overlay_rw)
   obj=out/'ShengUfs.o'
