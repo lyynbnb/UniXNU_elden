@@ -325,7 +325,7 @@ jobs:
         ls -la host/shader-prefix/install/bin/glslangValidator host/shader-prefix/venv/bin/meson
         export PATH="$PWD/host/shader-prefix/install/bin:$PWD/host/shader-prefix/venv/bin:$PWD/inputs/llvm-bin:$PATH"
         # This plain clean GUI baseline has no ufs-wait-trial overlay; expose linked/
-        # at that path. build_gpu_recovery retains the baseline ShengUfs.o unchanged,
+        # at that path. build_gpu_recovery recompiles ShengUfs.o with NATIVE_UFS_READ_ONLY=0,
         # and link_gpu_kernel reuses base/link-command.json for the final GPU link.
         ln -sfn linked out/clean-gui-gpu/ufs-wait-trial
         .venv/bin/python -B tools/build_gpu_complete.py \
