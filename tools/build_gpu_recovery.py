@@ -8,10 +8,11 @@ def main():
  out=a.output.resolve();out.mkdir(parents=True,exist_ok=False)
  if not (a.base/'source/EldenSdamRecovery.inc').is_file() or not (a.base/'ShengUfs.overlay.json').is_file():
   # A plain GUI clean baseline (no ufs-wait-trial overlay) has no patchable
-  # recovery source tree. Recompile the captured ShengUfs.cpp (NativeUfs.cpp)
-  # command with NATIVE_UFS_READ_ONLY=0 so the persistent RAM disk store can
-  # actually open its LUN0 window and write.  All other flags and the frozen
-  # VFS overlay are reused verbatim from the baseline capture.
+  # recovery source tree. Keep NATIVE_UFS_READ_ONLY=1 (required by the pinned
+  # root profile) and recompile ShengUfs.o with a private override of
+  # RootCommands.h that disables only its three read-only write-window guards.
+  # The root windows remain pinned read-only; the Data store writes live in
+  # the unreserved tail of the same LUN0 partition through hostWrite4k.
   import os
   base_root=a.base.parent
   cap=json.loads((base_root/'native/capture.json').read_text())
@@ -22,18 +23,27 @@ def main():
   if job.get('returncode')!=0 or not job.get('accepted'):raise ValueError('Baseline ShengUfs.o was not accepted')
   old=Path(job['output'])
   if not old.is_file():raise ValueError('Baseline ShengUfs.o missing')
+  overlay=json.loads((base_root/'native/build/source-overlay.json').read_text())
+  hits=[]
+  def walk(nodes):
+   for n in nodes:
+    if n.get('type')=='file' and n.get('name','').endswith('/RootCommands.h'):hits.append(n)
+    if 'contents' in n:walk(n['contents'])
+  walk(overlay['roots'])
+  if len(hits)!=1:raise ValueError('Expected one RootCommands.h in source overlay; found %d'%len(hits))
+  guard='#if defined(NATIVE_UFS_READ_ONLY) && NATIVE_UFS_READ_ONLY'
+  header=Path(hits[0]['external-contents']).read_text()
+  if header.count(guard)!=3:raise ValueError('Expected three READ_ONLY guards in RootCommands.h')
+  patched=out/'RootCommands.h'
+  patched.write_text(header.replace(guard,'#if 0 /* ELDEN read-write persistent store window */'))
+  hits[0]['external-contents']=str(patched)
+  overlay_rw=out/'source-overlay-rw.json'
+  overlay_rw.write_text(json.dumps(overlay,indent=2)+'\n')
   cmd=list(job['command'])
-  replaced=0
-  for i,x in enumerate(cmd):
-   if x.startswith('-DNATIVE_UFS_READ_ONLY=') or x=='NATIVE_UFS_READ_ONLY=1' and i and cmd[i-1]=='-D':
-    cmd[i]='-DNATIVE_UFS_READ_ONLY=0' if x.startswith('-D') else 'NATIVE_UFS_READ_ONLY=0'
-    replaced+=1
-  if replaced!=1:
-   raise ValueError('Expected exactly one NATIVE_UFS_READ_ONLY define in ShengUfs command; found %d; related=%r' %
-    (replaced,[x for x in cmd if 'READ_ONLY' in x or 'NATIVE_UFS' in x]))
-  overlay=base_root/'native/build/source-overlay.json'
-  if '-ivfsoverlay' in cmd:
-   cmd[cmd.index('-ivfsoverlay')+1]=str(overlay)
+  if cmd.count('-DNATIVE_UFS_READ_ONLY=1')!=1:
+   raise ValueError('Expected exactly one -DNATIVE_UFS_READ_ONLY=1 in ShengUfs command')
+  if '-ivfsoverlay' not in cmd:raise ValueError('No -ivfsoverlay in ShengUfs command')
+  cmd[cmd.index('-ivfsoverlay')+1]=str(overlay_rw)
   obj=out/'ShengUfs.o'
   if '-o' not in cmd:raise ValueError('No output flag in ShengUfs command')
   cmd[cmd.index('-o')+1]=str(obj)
@@ -49,10 +59,10 @@ def main():
   if sections(obj).get('__DATA/__mod_init_func')!=sections(old).get('__DATA/__mod_init_func'):
    raise ValueError('UFS initializer bytes changed')
   (out/'result.json').write_text(json.dumps({'passed':True,'object_sha256':sha(obj),
-   'source':'plain-gui-clean-baseline+ufs-read-write','gpu_quiesce_hook':False,
-   'ufs_read_only':0,'baseline_object_sha256':sha(old),'command':cmd,'cwd':str(cwd),
+   'source':'plain-gui-clean-baseline+ufs-store-window','gpu_quiesce_hook':False,
+   'ufs_read_only':1,'root_commands_rw_guards_disabled':3,'baseline_object_sha256':sha(old),'command':cmd,'cwd':str(cwd),
    'new_imports':sorted(set(after)-set(before)),'warnings':r.stdout.count(b'warning:')},indent=2)+'\n')
-  print('PASS: recompiled ShengUfs.o with NATIVE_UFS_READ_ONLY=0 (persistent store window enabled)')
+  print('PASS: recompiled ShengUfs.o with RootCommands read-write store window enabled (pinned root intact)')
   return
  base=json.loads((a.base/'result.json').read_text());job=base['native_objects']['ShengUfs']
  src=a.base/'source/EldenSdamRecovery.inc'
