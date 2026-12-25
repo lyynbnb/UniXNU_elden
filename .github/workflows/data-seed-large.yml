@@ -1,0 +1,29 @@
+name: Data seed large
+on:
+  workflow_dispatch:
+    inputs:
+      gib:
+        description: 'Logical Data volume size in GiB (multiple of 4 for kernel patch)'
+        required: false
+        default: '224'
+        type: string
+jobs:
+  seed:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Grow APFS Data seed and sparse-pack
+        run: |
+          set -euo pipefail
+          GIB="${{ inputs.gib || '224' }}"
+          python3 tools/make_data_seed_large.py --input config/inputs/data512.packed --output "out-data${GIB}g" --gib "$GIB"
+          ls -l "out-data${GIB}g/data${GIB}g.packed" "out-data${GIB}g/result.json"
+          cat "out-data${GIB}g/result.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elden-data-${{ inputs.gib || '224' }}g-seed
+          path: |
+            out-data${{ inputs.gib || '224' }}g/data${{ inputs.gib || '224' }}g.packed
+            out-data${{ inputs.gib || '224' }}g/result.json
+          if-no-files-found: error
